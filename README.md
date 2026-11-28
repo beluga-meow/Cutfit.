@@ -252,6 +252,14 @@ npx wrangler secret put TURNSTILE_SECRET     # optional, enables Turnstile
 | `TURNSTILE_SECRET` | secret | optional Turnstile secret |
 | `TURNSTILE_SITE_KEY` | var | optional, exposed via `/api/config` |
 
+**Turnstile is not wired into the page yet.** The Worker rejects generations
+with `403 code:"turnstile"` as soon as `TURNSTILE_SECRET` is set, but the
+frontend never renders the widget or sends a token, so enabling the secret
+now would block every generation. Leave `TURNSTILE_SECRET` unset until the
+page loads `https://challenges.cloudflare.com/turnstile/v0/api.js`, reads
+`turnstileSiteKey` from `/api/config`, sends `body.turnstile`, and the CSP in
+`index.html` / `_headers` allows that script (and its iframe).
+
 ### 4. Full deploy sequence
 
 ```bash
@@ -281,7 +289,17 @@ skips `/api/credits`, `/api/event` and `/api/log` entirely, shows “AI credits:
 —” and explains in the try-on tab that a deploy is pending. Nothing errors and
 nothing is logged.
 
-### 5. Does fal.ai take the mask as a data URL?
+### 5. Branch previews (isolated)
+
+`wrangler.jsonc` has a `previews` block because branch previews do not inherit
+the production settings. It binds `CREDITS` to the preview KV namespace
+`d5ead4194c0d44e6beba0ab2ec8f4771`, keeps the same three vars, and deliberately
+has **no R2 binding**: a preview uses the fal-URL fallback instead of writing
+into `cutfit-results`. Add an `r2_buckets` entry there only once a separate
+preview bucket exists. Preview deployments are created by Workers Builds
+(`npx wrangler preview`) and never touch the production KV namespace.
+
+### 6. Does fal.ai take the mask as a data URL?
 
 The Worker already retries with an R2-hosted mask when fal says no, so a
 rejection costs one extra round trip, not a failure. To know which path your

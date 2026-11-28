@@ -86,7 +86,7 @@ function req(path, { method = "GET", body, origin = ORIGIN, device = DEVICE, hea
 }
 
 /** Stub fal.ai: queue submit, status, result and image download. */
-function stubFal({ status = "COMPLETED", failSubmit = false, pending = false } = {}) {
+function stubFal({ status = "COMPLETED", failSubmit = false, pending = false, failStatus = false, nsfw = false } = {}) {
   const calls = [];
   globalThis.fetch = async (input, init = {}) => {
     const url = String(input?.url || input);
@@ -96,9 +96,17 @@ function stubFal({ status = "COMPLETED", failSubmit = false, pending = false } =
       return new Response(JSON.stringify({ request_id: "req_12345678", queue_position: 0 }), { status: 200 });
     }
     if (url.endsWith("/status")) {
-      return new Response(JSON.stringify({ status: pending ? "IN_PROGRESS" : status }), { status: 200 });
+      const body = pending
+        ? { status: "IN_PROGRESS" }
+        : failStatus
+          ? { status: "COMPLETED", error: "generation failed" }
+          : { status };
+      return new Response(JSON.stringify(body), { status: 200 });
     }
     if (/\/requests\/req_12345678$/.test(url)) {
+      if (nsfw) {
+        return new Response(JSON.stringify({ images: [], has_nsfw_concepts: [true] }), { status: 200 });
+      }
       return new Response(
         JSON.stringify({ images: [{ url: "https://fal.media/out.png", width: 1024, height: 1024 }], seed: 42 }),
         { status: 200 }
@@ -522,6 +530,42 @@ test("without R2 a finished preview falls back to the fal URL and says so", asyn
   assert.equal(status.status, "COMPLETED");
   assert.equal(status.stored, false);
   assert.equal(status.imageUrl, "https://fal.media/out.png");
+});
+
+test("a failed job refunds once no matter how often it is polled", async () => {
+  const env = makeEnv({ DAILY_CAP: "999" });
+  stubFal({ failStatus: true });
+  const start = await worker.fetch(
+    req("/api/try-on", { method: "POST", body: { imageDataUrl: PNG_1PX, maskDataUrl: MASK, prompt: "Give me a textured crop" } }),
+    env
+  );
+  assert.equal(start.status, 200);
+  const afterStart = await (await worker.fetch(req("/api/credits"), env)).json();
+  assert.equal(afterStart.credits, internals.CREDIT_MAX - 1, "one credit is taken up front");
+
+  for (let i = 0; i < 3; i += 1) {
+    const poll = await (await worker.fetch(req("/api/status?id=req_12345678"), env)).json();
+    assert.equal(poll.status, "FAILED");
+  }
+
+  const afterPolls = await (await worker.fetch(req("/api/credits"), env)).json();
+  assert.equal(afterPolls.credits, internals.CREDIT_MAX, "replaying the poll must not mint credits");
+});
+
+test("an NSFW-blocked job refunds once no matter how often it is polled", async () => {
+  const env = makeEnv({ DAILY_CAP: "999" });
+  stubFal({ nsfw: true });
+  await worker.fetch(
+    req("/api/try-on", { method: "POST", body: { imageDataUrl: PNG_1PX, maskDataUrl: MASK, prompt: "Give me a textured crop" } }),
+    env
+  );
+
+  const first = await (await worker.fetch(req("/api/status?id=req_12345678"), env)).json();
+  assert.equal(first.code, "nsfw");
+  await worker.fetch(req("/api/status?id=req_12345678"), env);
+
+  const credits = await (await worker.fetch(req("/api/credits"), env)).json();
+  assert.equal(credits.credits, internals.CREDIT_MAX);
 });
 
 test("/api/health and / answer only GET and HEAD", async () => {

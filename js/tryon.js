@@ -9,6 +9,9 @@ import { HAIR_TYPES } from "./catalog.js";
 import { t } from "./i18n.js";
 
 export const MAX_UPLOAD_CHARS = 9 * 1024 * 1024; // worker rejects above ~12MB
+// Keep the photo + mask under the Worker's 14MB body limit (index.js
+// MAX_BODY_BYTES) with a little room for the rest of the JSON.
+export const MAX_TOTAL_CHARS = 13 * 1024 * 1024;
 
 /** Strip anything that could confuse a prompt. */
 export function sanitizeText(value, limit = 400) {
@@ -165,6 +168,11 @@ export async function inpaint({ image, mask, prompt, seed = null, onProgress = (
   const maskDataUrl = maskToPng(mask);
   if (maskDataUrl.length > MAX_UPLOAD_CHARS) {
     throw new ApiError("The hair mask is too large to send. Try a smaller photo.", { code: "too_large" });
+  }
+  // The Worker limits the whole request body, not each part, so a photo and a
+  // mask that are each under the limit could still add up past it.
+  if (imageDataUrl.length + maskDataUrl.length > MAX_TOTAL_CHARS) {
+    throw new ApiError("This photo and its hair mask are too large together. Try a smaller photo.", { code: "too_large" });
   }
 
   onProgress(2);

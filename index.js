@@ -191,6 +191,22 @@ async function refundCredit(env, device) {
   return st;
 }
 
+/**
+ * Refund a job's credit at most once.
+ *
+ * fal reports a failed job on every status poll, so a client that keeps
+ * polling would otherwise mint a credit per poll until the balance is back at
+ * CREDIT_MAX. The marker lives next to the job; without KV the balance cannot
+ * persist either, so there is nothing to refund.
+ */
+async function refundCreditOnce(env, device, id) {
+  if (!env.CREDITS) return;
+  const key = `refund:${id}`;
+  if (await kvGet(env, key)) return;
+  await kvPut(env, key, "1", 6 * 3600);
+  await refundCredit(env, device);
+}
+
 async function bumpCounter(env, key, ttl) {
   const current = Number(await kvGet(env, key)) || 0;
   const next = current + 1;
@@ -614,7 +630,7 @@ const worker = {
 
       // fal reports failures as COMPLETED + error.
       if (statusData.error) {
-        if (hasDevice) await refundCredit(env, device);
+        if (hasDevice) await refundCreditOnce(env, device, id);
         return json({
           status: "FAILED",
           error: errorMessage({ detail: statusData.error, error_type: statusData.error_type }, 0, "AI generation failed."),
@@ -635,7 +651,7 @@ const worker = {
         return json({ status: "FAILED", error: errorMessage(result, resultRes.status, "Unable to retrieve the generated image."), code: "fal" });
       }
       if (result.has_nsfw_concepts?.[0]) {
-        if (hasDevice) await refundCredit(env, device);
+        if (hasDevice) await refundCreditOnce(env, device, id);
         return json({ status: "FAILED", error: "The AI safety filter blocked the result. Try a different photo.", code: "nsfw" });
       }
 

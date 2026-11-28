@@ -32,6 +32,23 @@
     // Deletes expired previews from R2 every 15 minutes.
     "crons": ["*/15 * * * *"]
   },
+  // Branch previews do not inherit the settings above, so they are declared
+  // here. CREDITS points at the separate preview KV namespace, never the
+  // production one. R2 is deliberately absent: preview generations use the
+  // documented fal-URL fallback instead of writing into cutfit-results.
+  "previews": {
+    "vars": {
+      "ALLOWED_ORIGIN": "https://beluga-meow.github.io",
+      "DAILY_CAP": "150",
+      "RESULT_TTL_SECONDS": "900"
+    },
+    "kv_namespaces": [
+      {
+        "binding": "CREDITS",
+        "id": "d5ead4194c0d44e6beba0ab2ec8f4771"
+      }
+    ]
+  },
   "placement": {
     "mode": "smart"
   }
