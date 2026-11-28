@@ -222,6 +222,20 @@ Already declared in `wrangler.jsonc` as binding `RESULTS`. The cron trigger
 (`*/15 * * * *`) deletes expired objects; set `RESULT_TTL_SECONDS` to change the
 15-minute default.
 
+R2 is optional. If the binding is missing, nothing is silently disabled and
+nothing crashes:
+
+- `/api/result/<key>` and `/api/mask/<key>` answer `503`
+  `{"error":"Storage is not configured."}` instead of a 404 or an empty image.
+- A finished generation still succeeds: `/api/status` returns the fal-hosted
+  URL with `"stored": false`, so the preview works but expires on fal's
+  schedule rather than after `RESULT_TTL_SECONDS`.
+- The cron handler returns immediately, so cleanup logs nothing and never
+  rejects.
+
+Deploying the subscribed `R2Bucket` binding in `wrangler.jsonc` (or creating
+the bucket and binding it in the dashboard) turns all three back on.
+
 ### 3. Secrets and vars
 
 ```bash

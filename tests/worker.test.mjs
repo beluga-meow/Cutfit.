@@ -524,6 +524,22 @@ test("without R2 a finished preview falls back to the fal URL and says so", asyn
   assert.equal(status.imageUrl, "https://fal.media/out.png");
 });
 
+test("/api/health and / answer only GET and HEAD", async () => {
+  const env = makeEnv();
+
+  for (const path of ["/api/health", "/"]) {
+    const head = await worker.fetch(req(path, { method: "HEAD", device: null, origin: null }), env);
+    assert.equal(head.status, 200, `HEAD ${path}`);
+
+    for (const method of ["POST", "PUT", "DELETE"]) {
+      const res = await worker.fetch(req(path, { method, device: null, origin: null }), env);
+      assert.equal(res.status, 405, `${method} ${path}`);
+      assert.equal(res.headers.get("Allow"), "GET, HEAD");
+      assert.equal((await res.json()).code, "method");
+    }
+  }
+});
+
 test("scheduled returns a Promise and never rejects", async () => {
   const empty = worker.scheduled({}, {});
   assert.ok(empty instanceof Promise);

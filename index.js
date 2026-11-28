@@ -378,6 +378,9 @@ const worker = {
     }
 
     if (path === "/api/health" || path === "/") {
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        return json({ error: "Method not allowed.", code: "method" }, 405, { Allow: "GET, HEAD" });
+      }
       return json({
         ok: true,
         service: "Cutfit AI API",
