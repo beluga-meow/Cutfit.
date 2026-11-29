@@ -292,6 +292,37 @@ test("status rejects malformed ids and serves foreign jobs in shadow mode", asyn
   assert.equal(counted.value, "1", "the mismatch is counted, not refused");
 });
 
+// TODO(Phase 2): restored, not deleted. This is the pre-shadow assertion from
+// 54f0a2e; it is skipped only because Phase 1 serves foreign jobs on purpose.
+// Phase 2 is defined in index.js: re-enable the 403 once ownership:shadow:<date>
+// stays below 5 mismatches per day for 7 consecutive days, then drop the skip.
+test(
+  "status rejects a foreign job once ownership is enforced",
+  { skip: "TODO(Phase 2): 403 is restored when the shadow counter stays below 5/day for 7 days" },
+  async () => {
+    const env = makeEnv();
+    env.CREDITS.map.set("job:req_12345678", { value: JSON.stringify({ device: "other-device-1" }) });
+    stubFal();
+    const foreign = await worker.fetch(req("/api/status?id=req_12345678", { device: DEVICE }), env);
+    assert.equal(foreign.status, 403);
+  }
+);
+
+test("the ownership shadow counter is written once per job, not once per poll", async () => {
+  const env = makeEnv();
+  env.CREDITS.map.set("job:req_12345678", { value: JSON.stringify({ device: "other-device-1" }) });
+  stubFal();
+  for (let i = 0; i < 4; i += 1) {
+    const res = await worker.fetch(req("/api/status?id=req_12345678", { device: DEVICE }), env);
+    assert.equal(res.status, 200);
+  }
+  const day = new Date().toISOString().slice(0, 10);
+  assert.equal(env.CREDITS.map.get(`ownership:shadow:${day}`).value, "1", "one job, one mismatch");
+  const seen = env.CREDITS.map.get("ownership:seen:req_12345678");
+  assert.ok(seen, "the claim key exists");
+  assert.ok(seen.expires > Date.now(), "the claim expires with the job");
+});
+
 test("pending jobs report IN_PROGRESS", async () => {
   const env = makeEnv();
   stubFal({ pending: true });

@@ -798,12 +798,28 @@ const worker = {
       let job = null;
       try { job = JSON.parse((await kvGet(env, `job:${id}`)) || "null"); } catch { job = null; }
       if (job && job.device && device && job.device !== device) {
-        // Shadow mode: the job is still served so a client that lost its device
-        // id cannot lose a preview it paid for, and the mismatch is counted per
-        // UTC day so enforcement can be switched on with numbers instead of a
-        // guess. Nothing answers 403 here.
-        await bumpCounter(env, `ownership:shadow:${today()}`, 3 * 24 * 3600);
-        console.log(JSON.stringify({ kind: "ownership_shadow", requestId: id }));
+        // Shadow mode (Phase 1): the job is still served so a client that lost
+        // its device id cannot lose a preview it paid for, and the mismatch is
+        // counted per UTC day. Nothing answers 403 here.
+        //
+        // Exit condition for Phase 2: restore the 403 once
+        // `ownership:shadow:<date>` stays below 5 mismatches per day for 7
+        // consecutive days. Until then the counter is the only thing this branch
+        // changes.
+        //
+        // The counter is claimed once per requestId. This branch runs on the
+        // polling hot path — a 60s job polled every 2s is 30 writes for one
+        // mismatched job — so only the first poll of a job counts, and a claim
+        // that cannot be written under-counts, which errs toward staying in
+        // shadow rather than enabling Phase 2 on a number that is too high.
+        const seen = await kvGetStrict(env, `ownership:seen:${id}`);
+        if (seen.ok && !seen.value) {
+          const claimed = await kvPutStrict(env, `ownership:seen:${id}`, "1", 3600);
+          if (claimed.ok) {
+            await bumpCounter(env, `ownership:shadow:${today()}`, 3 * 24 * 3600);
+            console.log(JSON.stringify({ kind: "ownership_shadow", requestId: id }));
+          }
+        }
       }
       const appPath = job?.model && job.model !== MODEL ? "fal-ai/qwen-image-edit" : APP;
       const ttl = job?.ttl || intEnv(env.RESULT_TTL_SECONDS, 900);
