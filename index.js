@@ -616,9 +616,15 @@ const worker = {
         const seen = await kvGetStrict(env, `op:${operationId}`);
         if (seen.ok && seen.value) {
           try {
-            const replay = JSON.parse(seen.value);
-            console.log(JSON.stringify({ kind: "operation_replay", operationId }));
-            return json({ ...replay, replayed: true });
+            const stored = JSON.parse(seen.value);
+            // The record is bound to the device that created it: an operation id
+            // is a capability for one job, not a public handle. A different
+            // device is handled as a new request instead of answered 403,
+            // because a 403 would confirm that the id exists.
+            if (stored && stored.device === device && stored.reply) {
+              console.log(JSON.stringify({ kind: "operation_replay", operationId }));
+              return json({ ...stored.reply, replayed: true });
+            }
           } catch {
             // A corrupt record is ignored and the request is handled as new.
           }
@@ -784,7 +790,12 @@ const worker = {
       if (operationId) {
         // A convenience for a retrying client: failing to record it must never
         // fail a job that fal has already accepted and billed.
-        const saved = await kvPutStrict(env, `op:${operationId}`, JSON.stringify(reply), 6 * 3600);
+        const saved = await kvPutStrict(
+          env,
+          `op:${operationId}`,
+          JSON.stringify({ device, reply }),
+          6 * 3600
+        );
         if (!saved.ok) console.log(JSON.stringify({ kind: "operation_write_failed" }));
       }
       return json(reply);

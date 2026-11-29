@@ -1156,3 +1156,28 @@ test("a failed submit still counts as a rate-limit attempt but not as spending",
   assert.equal(minuteKeys.length, 1, "the attempt is counted per minute");
   assert.equal(env.CREDITS.map.has(`spend:${day}`), false, "a failed submit never consumes the daily budget");
 });
+
+// ------------------- F-6: an operation id is a capability for one device only
+
+test("an operation id from another device does not replay that device's job", async () => {
+  const env = makeEnv({ DAILY_CAP: "999" });
+  const calls = stubFal();
+  const body = { imageDataUrl: PNG_1PX, maskDataUrl: MASK, prompt: "Give me a textured crop" };
+  const headers = { "X-Operation-Id": "shared-operation-1" };
+
+  const first = await worker.fetch(req("/api/try-on", { method: "POST", body, headers }), env);
+  assert.equal(first.status, 200, JSON.stringify(await first.clone().json()));
+
+  const second = await worker.fetch(
+    req("/api/try-on", { method: "POST", body, headers, device: "device-other-1234" }),
+    env
+  );
+  assert.equal(second.status, 200, "another device is served, never refused");
+  const secondData = await second.json();
+  assert.equal(secondData.replayed, undefined, "the stored reply is not handed to another device");
+  assert.equal(
+    calls.filter((c) => c.url.startsWith("https://queue.fal.run/") && c.init.method === "POST").length,
+    2,
+    "the second device gets its own job"
+  );
+});
