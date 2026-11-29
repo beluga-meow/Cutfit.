@@ -278,14 +278,18 @@ test("expired or unknown result keys return 410 / 404", async () => {
   assert.equal(bad.status, 404);
 });
 
-test("status rejects malformed ids and foreign jobs", async () => {
+test("status rejects malformed ids and serves foreign jobs in shadow mode", async () => {
   const env = makeEnv();
   const bad = await worker.fetch(req("/api/status?id=abc"), env);
   assert.equal(bad.status, 400);
 
   env.CREDITS.map.set("job:req_12345678", { value: JSON.stringify({ device: "other-device-1" }) });
+  stubFal();
   const foreign = await worker.fetch(req("/api/status?id=req_12345678", { device: DEVICE }), env);
-  assert.equal(foreign.status, 403);
+  assert.equal(foreign.status, 200);
+  assert.equal((await foreign.json()).status, "COMPLETED");
+  const counted = env.CREDITS.map.get(`ownership:shadow:${new Date().toISOString().slice(0, 10)}`);
+  assert.equal(counted.value, "1", "the mismatch is counted, not refused");
 });
 
 test("pending jobs report IN_PROGRESS", async () => {
@@ -791,4 +795,32 @@ test("a refund claim that cannot be written leaves the credit charged", async ()
 
   const credits = await (await worker.fetch(req("/api/credits"), env)).json();
   assert.equal(credits.credits, internals.CREDIT_MAX - 1, "no claim, no refund: under-refunding is preferred");
+});
+
+// ------------------------------------- P-04: device resolution and shadow ownership
+
+test("a device id in the body is accepted when the header is missing", async () => {
+  const env = makeEnv({ DAILY_CAP: "999" });
+  stubFal();
+  const res = await worker.fetch(
+    req("/api/try-on", {
+      method: "POST",
+      device: null,
+      body: { deviceId: DEVICE, imageDataUrl: PNG_1PX, maskDataUrl: MASK, prompt: "Give me a textured crop" }
+    }),
+    env
+  );
+  assert.equal(res.status, 200);
+  const credits = await (await worker.fetch(req("/api/credits"), env)).json();
+  assert.equal(credits.credits, internals.CREDIT_MAX - 1);
+});
+
+test("a device id in the query is accepted for credit reads", async () => {
+  const env = makeEnv();
+  const fromQuery = await worker.fetch(req(`/api/credits?deviceId=${DEVICE}`, { device: null }), env);
+  assert.equal(fromQuery.status, 200);
+  assert.equal((await fromQuery.json()).credits, internals.CREDIT_MAX);
+
+  const none = await worker.fetch(req("/api/credits", { device: null }), env);
+  assert.equal(none.status, 400);
 });

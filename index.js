@@ -140,6 +140,29 @@ function readOperationId(request, body) {
   return OP_ID.test(id) ? id : "";
 }
 
+/**
+ * Resolve the calling device from the header, then the body, then the query.
+ *
+ * The header is the documented contract, but a client that loses it (a cleared
+ * storage, a retried request built from a saved payload) should not be treated
+ * as a different device. The extra sources are additive: a valid header always
+ * wins, and the formats are the same as before.
+ */
+function resolveDeviceId(request, body, url) {
+  const fromBody = body && typeof body === "object" ? [body.deviceId, body.device] : [];
+  const candidates = [
+    request.headers.get("X-Device-Id"),
+    ...fromBody,
+    url?.searchParams?.get("deviceId"),
+    url?.searchParams?.get("device")
+  ];
+  for (const value of candidates) {
+    const id = typeof value === "string" ? value.trim() : "";
+    if (DEVICE_ID.test(id)) return id;
+  }
+  return "";
+}
+
 function clientIp(request) {
   return request.headers.get("CF-Connecting-IP") || request.headers.get("X-Forwarded-For") || "unknown";
 }
@@ -480,8 +503,8 @@ const worker = {
       });
     }
 
-    const device = request.headers.get("X-Device-Id") || "";
-    const hasDevice = DEVICE_ID.test(device);
+    let device = resolveDeviceId(request, null, url);
+    const hasDevice = Boolean(device);
 
     if (path === "/api/credits" && request.method === "GET") {
       if (!hasDevice) return json({ error: "Missing device id.", code: "device" }, 400);
@@ -517,8 +540,6 @@ const worker = {
 
     // ---------------------------------------------------------- start a job
     if (path === "/api/try-on" && request.method === "POST") {
-      if (!hasDevice) return json({ error: "Missing device id.", code: "device" }, 400);
-
       let body;
       try {
         const text = await request.text();
@@ -531,6 +552,11 @@ const worker = {
       }
 
       const { imageDataUrl, maskDataUrl, prompt: rawPrompt, hairstyle, seed, turnstile } = body || {};
+
+      // The body is read first now, so a device id that only travels with the
+      // payload still identifies the caller.
+      device = resolveDeviceId(request, body, url) || device;
+      if (!device) return json({ error: "Missing device id.", code: "device" }, 400);
 
       // Replay before validation, Turnstile, quota and the charge: the operation
       // id is a capability for one job that already exists, and a caller that
@@ -701,8 +727,13 @@ const worker = {
 
       let job = null;
       try { job = JSON.parse((await kvGet(env, `job:${id}`)) || "null"); } catch { job = null; }
-      if (job && job.device && hasDevice && job.device !== device) {
-        return json({ error: "This job belongs to another device.", code: "owner" }, 403);
+      if (job && job.device && device && job.device !== device) {
+        // Shadow mode: the job is still served so a client that lost its device
+        // id cannot lose a preview it paid for, and the mismatch is counted per
+        // UTC day so enforcement can be switched on with numbers instead of a
+        // guess. Nothing answers 403 here.
+        await bumpCounter(env, `ownership:shadow:${today()}`, 3 * 24 * 3600);
+        console.log(JSON.stringify({ kind: "ownership_shadow", requestId: id }));
       }
       const appPath = job?.model && job.model !== MODEL ? "fal-ai/qwen-image-edit" : APP;
       const ttl = job?.ttl || intEnv(env.RESULT_TTL_SECONDS, 900);
