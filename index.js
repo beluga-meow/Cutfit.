@@ -30,6 +30,11 @@ const APP = MODEL.split("/").slice(0, 2).join("/");
 
 const MAX_BODY_BYTES = 14 * 1024 * 1024;
 const MAX_RESULT_BYTES = 12 * 1024 * 1024;
+// A request with no device id can never be accepted, but the body used to be
+// parsed before that was known. An oversized one is now refused from its
+// declared Content-Length, without reading it. MAX_BODY_BYTES is unchanged: an
+// authenticated upload keeps the same ceiling as before.
+const DEVICE_GUARD_BYTES = 64 * 1024;
 const IMAGE_PREFIX = /^data:image\/(png|jpe?g|webp);base64,[A-Za-z0-9+/=\s]+$/i;
 const MASK_PREFIX = /^data:image\/(png|webp);base64,[A-Za-z0-9+/=\s]+$/i;
 const REQUEST_ID = /^[A-Za-z0-9_-]{8,80}$/;
@@ -590,6 +595,15 @@ const worker = {
 
     // ---------------------------------------------------------- start a job
     if (path === "/api/try-on" && request.method === "POST") {
+      // Reject a device-less oversized upload before the JSON parse. The device
+      // check below runs after the body is read, so without this an
+      // unauthenticated caller could make the Worker parse a large body first.
+      if (!resolveDeviceId(request, null, url)) {
+        const declared = Number(request.headers.get("Content-Length") || 0);
+        if (Number.isFinite(declared) && declared > DEVICE_GUARD_BYTES) {
+          return json({ error: "Missing device id.", code: "device" }, 400);
+        }
+      }
       let body;
       try {
         const text = await request.text();

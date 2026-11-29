@@ -1181,3 +1181,37 @@ test("an operation id from another device does not replay that device's job", as
     "the second device gets its own job"
   );
 });
+
+// ------------------- F-7: a device-less oversized body is refused unread
+
+test("a device-less oversized request is rejected before the body is parsed", async () => {
+  const payload = JSON.stringify({
+    imageDataUrl: "data:image/png;base64," + "A".repeat(70000),
+    prompt: "Give me a textured crop"
+  });
+
+  const request = req("/api/try-on", {
+    method: "POST",
+    device: null,
+    body: payload,
+    headers: { "Content-Length": String(payload.length) }
+  });
+  const calls = stubFal();
+  const res = await worker.fetch(request, makeEnv());
+
+  assert.equal(res.status, 400);
+  assert.equal((await res.json()).code, "device");
+  assert.equal(request.bodyUsed, false, "the body is never read");
+  assert.equal(calls.length, 0, "nothing reaches fal");
+
+  // A request that does carry a device id is unaffected: same body, same limit.
+  const withDevice = req("/api/try-on", {
+    method: "POST",
+    body: payload,
+    headers: { "Content-Length": String(payload.length) }
+  });
+  const calls2 = stubFal();
+  const accepted = await worker.fetch(withDevice, makeEnv({ DAILY_CAP: "999" }));
+  assert.equal(accepted.status, 200, "an authenticated upload is still read and accepted");
+  assert.equal(calls2.filter((c) => c.url.startsWith("https://queue.fal.run/") && c.init.method === "POST").length, 1);
+});
