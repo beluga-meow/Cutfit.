@@ -234,11 +234,12 @@ async function refundCredit(env, device) {
  * persist either, so there is nothing to refund.
  */
 async function refundCreditOnce(env, device, id) {
-  if (!env.CREDITS) return;
+  if (!env.CREDITS) return { refunded: false, state: creditState(null) };
   const key = `refund:${id}`;
-  if (await kvGet(env, key)) return;
+  if (await kvGet(env, key)) return { refunded: false, state: await getCredits(env, device) };
   await kvPut(env, key, "1", 6 * 3600);
-  await refundCredit(env, device);
+  const refund = await refundCredit(env, device);
+  return { refunded: true, state: refund.state };
 }
 
 async function bumpCounter(env, key, ttl) {
@@ -614,11 +615,27 @@ const worker = {
       }
 
       if (!submitted.ok) {
-        const refund = await refundCredit(env, device);
+        const refund = await refundCreditOnce(env, device, `submit-fail:${crypto.randomUUID()}`);
         return json({ error: submitted.error, code: "fal", creditsLeft: refund.state.credits }, submitted.status || 502);
       }
 
-      await kvPut(env, `job:${submitted.request_id}`, JSON.stringify({ device, ttl, model }), 3600);
+      const jobStored = await kvPutStrict(
+        env,
+        `job:${submitted.request_id}`,
+        JSON.stringify({ device, ttl, model }),
+        3600
+      );
+      if (!jobStored.ok) {
+        // fal created (and billed) the job, but /api/status resolves a job from
+        // this record alone, so without it the preview is unreachable. The
+        // credit goes back, at most once, and the client is told to retry.
+        const refund = await refundCreditOnce(env, device, `jobwrite-fail:${submitted.request_id}`);
+        console.log(JSON.stringify({ kind: "job_write_failed", requestId: submitted.request_id }));
+        return json(
+          { error: "Could not save this generation. Please try again.", code: "storage", creditsLeft: refund.state.credits },
+          503
+        );
+      }
       console.log(JSON.stringify({ kind: "generation", model, maskSource, requestId: submitted.request_id }));
 
       return json({

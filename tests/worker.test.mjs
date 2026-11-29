@@ -679,3 +679,49 @@ test("a refund write failure still answers JSON and reports the un-refunded bala
   assert.equal(data.code, "fal");
   assert.equal(data.creditsLeft, internals.CREDIT_MAX);
 });
+
+// ------------------------------- P-02: a job that cannot be recorded is refunded
+
+test("a job record that cannot be written refunds the credit once and answers 503", async () => {
+  const env = makeEnv({ DAILY_CAP: "999" });
+  const kv = env.CREDITS;
+  const realPut = kv.put.bind(kv);
+  kv.put = async (key, value, opts) => {
+    if (key.startsWith("job:")) throw new Error("KV write is down");
+    return realPut(key, value, opts);
+  };
+  stubFal();
+  const body = { imageDataUrl: PNG_1PX, maskDataUrl: MASK, prompt: "Give me a textured crop" };
+
+  const original = console.log;
+  console.log = () => {};
+  let res;
+  try {
+    res = await worker.fetch(req("/api/try-on", { method: "POST", body }), env);
+  } finally {
+    console.log = original;
+  }
+
+  assert.equal(res.status, 503);
+  const data = await res.json();
+  assert.equal(data.code, "storage");
+  assert.equal(data.creditsLeft, internals.CREDIT_MAX);
+  assert.equal([...kv.map.keys()].filter((k) => k.startsWith("refund:jobwrite-fail:")).length, 1);
+  assert.equal([...kv.map.keys()].filter((k) => k.startsWith("job:")).length, 0);
+
+  const credits = await (await worker.fetch(req("/api/credits"), env)).json();
+  assert.equal(credits.credits, internals.CREDIT_MAX);
+});
+
+test("a failed submit refunds through the at-most-once claim", async () => {
+  const env = makeEnv({ DAILY_CAP: "999" });
+  stubFal({ failSubmit: true });
+  const res = await worker.fetch(
+    req("/api/try-on", { method: "POST", body: { imageDataUrl: PNG_1PX, maskDataUrl: MASK, prompt: "Give me a textured crop" } }),
+    env
+  );
+  assert.equal(res.status, 500);
+  assert.equal([...env.CREDITS.map.keys()].filter((k) => k.startsWith("refund:submit-fail:")).length, 1);
+  const credits = await (await worker.fetch(req("/api/credits"), env)).json();
+  assert.equal(credits.credits, internals.CREDIT_MAX);
+});
