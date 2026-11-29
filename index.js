@@ -35,6 +35,7 @@ const MASK_PREFIX = /^data:image\/(png|webp);base64,[A-Za-z0-9+/=\s]+$/i;
 const REQUEST_ID = /^[A-Za-z0-9_-]{8,80}$/;
 const RESULT_KEY = /^[a-f0-9]{32}\.(png|jpe?g|webp)$/;
 const DEVICE_ID = /^[A-Za-z0-9_-]{8,64}$/;
+const OP_ID = /^[A-Za-z0-9_-]{8,64}$/;
 const PROMPT_MAX = 1400;
 
 const CREDIT_MAX = 10;
@@ -123,6 +124,20 @@ export function sanitizePrompt(value) {
 
 function today() {
   return new Date().toISOString().slice(0, 10);
+}
+
+/**
+ * A client-generated id for one submit attempt, so a retried request can be
+ * recognised instead of billed twice. Malformed values are ignored rather than
+ * rejected: the header is optional and an old client can never send one.
+ */
+function readOperationId(request, body) {
+  const header = request.headers.get("X-Operation-Id");
+  const fromBody = body && typeof body === "object" ? body.operationId : null;
+  const value = typeof header === "string" && header ? header : fromBody;
+  if (typeof value !== "string") return "";
+  const id = value.trim();
+  return OP_ID.test(id) ? id : "";
 }
 
 function clientIp(request) {
@@ -237,7 +252,14 @@ async function refundCreditOnce(env, device, id) {
   if (!env.CREDITS) return { refunded: false, state: creditState(null) };
   const key = `refund:${id}`;
   if (await kvGet(env, key)) return { refunded: false, state: await getCredits(env, device) };
-  await kvPut(env, key, "1", 6 * 3600);
+  const claim = await kvPutStrict(env, key, "1", 6 * 3600);
+  // The claim is what keeps the refund at most once. If it cannot be written the
+  // credit is deliberately left alone: a balance one credit too low is
+  // recoverable by waiting, a balance a replay loop keeps minting is not.
+  if (!claim.ok) {
+    console.log(JSON.stringify({ kind: "refund_claim_failed" }));
+    return { refunded: false, state: await getCredits(env, device) };
+  }
   const refund = await refundCredit(env, device);
   return { refunded: true, state: refund.state };
 }
@@ -393,7 +415,7 @@ const worker = {
           ...SECURITY_HEADERS,
           "Access-Control-Allow-Origin": corsOrigin,
           "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-          "Access-Control-Allow-Headers": "Content-Type, X-Device-Id, X-Cutfit-Lang",
+          "Access-Control-Allow-Headers": "Content-Type, X-Device-Id, X-Operation-Id, X-Cutfit-Lang",
           "Access-Control-Max-Age": "86400",
           Vary: "Origin"
         }
@@ -509,6 +531,23 @@ const worker = {
       }
 
       const { imageDataUrl, maskDataUrl, prompt: rawPrompt, hairstyle, seed, turnstile } = body || {};
+
+      // Replay before validation, Turnstile, quota and the charge: the operation
+      // id is a capability for one job that already exists, and a caller that
+      // retries must get that job back rather than a second one.
+      const operationId = readOperationId(request, body);
+      if (operationId) {
+        const seen = await kvGetStrict(env, `op:${operationId}`);
+        if (seen.ok && seen.value) {
+          try {
+            const replay = JSON.parse(seen.value);
+            console.log(JSON.stringify({ kind: "operation_replay", operationId }));
+            return json({ ...replay, replayed: true });
+          } catch {
+            // A corrupt record is ignored and the request is handled as new.
+          }
+        }
+      }
 
       if (typeof imageDataUrl !== "string" || !IMAGE_PREFIX.test(imageDataUrl.slice(0, 64))) {
         return json({ error: "Please provide a valid image (PNG, JPEG or WebP).", code: "image" }, 400);
@@ -638,14 +677,21 @@ const worker = {
       }
       console.log(JSON.stringify({ kind: "generation", model, maskSource, requestId: submitted.request_id }));
 
-      return json({
+      const reply = {
         success: true,
         request_id: submitted.request_id,
         queue_position: submitted.queue_position,
         creditsLeft: credit.state.credits,
         model,
         maskSource
-      });
+      };
+      if (operationId) {
+        // A convenience for a retrying client: failing to record it must never
+        // fail a job that fal has already accepted and billed.
+        const saved = await kvPutStrict(env, `op:${operationId}`, JSON.stringify(reply), 6 * 3600);
+        if (!saved.ok) console.log(JSON.stringify({ kind: "operation_write_failed" }));
+      }
+      return json(reply);
     }
 
     // ------------------------------------------------------------- poll job

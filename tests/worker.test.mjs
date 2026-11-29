@@ -143,6 +143,7 @@ test("preflight allows the configured origin", async () => {
   const res = await worker.fetch(req("/api/try-on", { method: "OPTIONS" }), makeEnv());
   assert.equal(res.status, 204);
   assert.equal(res.headers.get("Access-Control-Allow-Origin"), ORIGIN);
+  assert.match(res.headers.get("Access-Control-Allow-Headers"), /X-Operation-Id/);
 });
 
 test("rejects a missing device id", async () => {
@@ -724,4 +725,70 @@ test("a failed submit refunds through the at-most-once claim", async () => {
   assert.equal([...env.CREDITS.map.keys()].filter((k) => k.startsWith("refund:submit-fail:")).length, 1);
   const credits = await (await worker.fetch(req("/api/credits"), env)).json();
   assert.equal(credits.credits, internals.CREDIT_MAX);
+});
+
+// ------------------------------------- P-03: replay and at-most-once refunds
+
+test("the same operation id charges once and replays the first job", async () => {
+  const env = makeEnv({ DAILY_CAP: "999" });
+  const calls = stubFal();
+  const body = { imageDataUrl: PNG_1PX, maskDataUrl: MASK, prompt: "Give me a textured crop" };
+  const headers = { "X-Operation-Id": "operation-abc123" };
+
+  const first = await worker.fetch(req("/api/try-on", { method: "POST", body, headers }), env);
+  const firstData = await first.json();
+  assert.equal(first.status, 200, JSON.stringify(firstData));
+
+  const second = await worker.fetch(req("/api/try-on", { method: "POST", body, headers }), env);
+  const secondData = await second.json();
+  assert.equal(second.status, 200, JSON.stringify(secondData));
+  assert.equal(secondData.request_id, firstData.request_id);
+  assert.equal(secondData.replayed, true);
+
+  assert.equal(
+    calls.filter((c) => c.url.startsWith("https://queue.fal.run/") && c.init.method === "POST").length,
+    1,
+    "a replay must not submit a second job"
+  );
+  const credits = await (await worker.fetch(req("/api/credits"), env)).json();
+  assert.equal(credits.credits, internals.CREDIT_MAX - 1);
+});
+
+test("the operation id is also read from the body", async () => {
+  const env = makeEnv({ DAILY_CAP: "999" });
+  stubFal();
+  const body = { operationId: "body-op-abcdefgh", imageDataUrl: PNG_1PX, maskDataUrl: MASK, prompt: "Give me a textured crop" };
+  const first = await worker.fetch(req("/api/try-on", { method: "POST", body }), env);
+  const second = await worker.fetch(req("/api/try-on", { method: "POST", body }), env);
+  assert.equal((await second.json()).request_id, (await first.json()).request_id);
+});
+
+test("a refund claim that cannot be written leaves the credit charged", async () => {
+  const env = makeEnv({ DAILY_CAP: "999" });
+  stubFal({ failStatus: true });
+  const start = await worker.fetch(
+    req("/api/try-on", { method: "POST", body: { imageDataUrl: PNG_1PX, maskDataUrl: MASK, prompt: "Give me a textured crop" } }),
+    env
+  );
+  assert.equal(start.status, 200);
+
+  const kv = env.CREDITS;
+  const realPut = kv.put.bind(kv);
+  kv.put = async (key, value, opts) => {
+    if (key.startsWith("refund:")) throw new Error("KV write is down");
+    return realPut(key, value, opts);
+  };
+
+  const original = console.log;
+  console.log = () => {};
+  let poll;
+  try {
+    poll = await worker.fetch(req("/api/status?id=req_12345678"), env);
+  } finally {
+    console.log = original;
+  }
+  assert.equal((await poll.json()).status, "FAILED");
+
+  const credits = await (await worker.fetch(req("/api/credits"), env)).json();
+  assert.equal(credits.credits, internals.CREDIT_MAX - 1, "no claim, no refund: under-refunding is preferred");
 });
