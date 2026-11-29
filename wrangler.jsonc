@@ -8,6 +8,14 @@
   // Keep the workers.dev preview URLs enabled. The account-level previews flag
   // is off, and a version has to stay reachable by URL to be tested at all;
   // production traffic is unaffected and nothing is published by this setting.
+  //
+  // A Version URL is NOT an isolated preview: it serves one uploaded version
+  // together with that version's PRODUCTION resources, so it uses the CREDITS
+  // namespace, the RESULTS bucket and every production var and secret declared
+  // below. Nothing about it is sandboxed, and a session driven through it spends
+  // real credits and writes real R2 objects. Real isolation comes from the
+  // `previews` block further down, used through `npx wrangler preview`, which
+  // binds the separate preview KV namespace and skips R2 entirely.
   "preview_urls": true,
   "compatibility_date": "2026-11-24",
   "observability": {
