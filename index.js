@@ -667,24 +667,34 @@ const worker = {
 
       // Rate limits (KV counters; approximate by design, see README).
       //
-      // These reads only decide whether the request may start. The increments
-      // happen once the job exists, so a request that is rejected here, that
-      // runs out of credits, or whose submission fails no longer burns a slot of
-      // the caller's own quota.
+      // Two different policies, on purpose.
+      //
+      // The per-minute and per-day counters count ATTEMPTS, so they are
+      // incremented here, before any work starts, and compared with the original
+      // `>` semantics: attempt PER_MINUTE_LIMIT + 1 is the first one refused.
+      // Incrementing after the fal call left the read-to-write window as long as
+      // a network round trip, so a burst all read the same stale value and every
+      // request passed. Over-counting an attempt is correct here: the limit
+      // exists to stop attempts, not to account for successes.
       const ip = clientIp(request);
       const minuteKey = `rl:m:${ip}:${Math.floor(Date.now() / 60000)}`;
-      const minuteHits = Number(await kvGet(env, minuteKey)) || 0;
-      if (minuteHits >= PER_MINUTE_LIMIT) {
+      const minuteHits = await bumpCounter(env, minuteKey, 120);
+      if (minuteHits > PER_MINUTE_LIMIT) {
         return json({ error: "Too many requests. Wait a minute and try again.", code: "rate" }, 429, {
           "Retry-After": "60"
         });
       }
       const dayKey = `rl:d:${ip}:${today()}`;
-      const dayHits = Number(await kvGet(env, dayKey)) || 0;
-      if (dayHits >= PER_DAY_LIMIT) {
+      const dayHits = await bumpCounter(env, dayKey, 2 * 24 * 3600);
+      if (dayHits > PER_DAY_LIMIT) {
         return json({ error: "Daily limit reached for this network. Try again tomorrow.", code: "rate_day" }, 429);
       }
 
+      // The spending counter counts SUCCESSES instead: read here, compared before
+      // any work starts, and incremented only after the job record is written
+      // below, so a rejected, unpaid or failed request never consumes the day's
+      // global budget. `>=` matches the pre-existing cap semantics, where
+      // DAILY_CAP=1 allows exactly one generation.
       const cap = intEnv(env.DAILY_CAP, 150);
       const spendKey = `spend:${today()}`;
       const spend = Number(await kvGet(env, spendKey)) || 0;
@@ -759,11 +769,9 @@ const worker = {
         );
       }
       console.log(JSON.stringify({ kind: "generation", model, maskSource, requestId: submitted.request_id }));
-      await bumpCounters(env, [
-        [minuteKey, 120],
-        [dayKey, 2 * 24 * 3600],
-        [spendKey, 3 * 24 * 3600]
-      ]);
+      // Only the spend counter is written here. The rate-limit counters already
+      // counted this attempt before the work started.
+      await bumpCounters(env, [[spendKey, 3 * 24 * 3600]]);
 
       const reply = {
         success: true,
@@ -943,5 +951,6 @@ export const internals = {
   parseOrigins,
   sanitizePrompt,
   CREDIT_MAX,
-  CREDIT_INTERVAL_MS
+  CREDIT_INTERVAL_MS,
+  PER_MINUTE_LIMIT
 };

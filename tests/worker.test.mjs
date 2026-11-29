@@ -839,7 +839,15 @@ test("a rejected request does not consume rate-limit capacity", async () => {
   assert.deepEqual(counterKeys, [], "a 400 must not spend a slot");
 });
 
-test("a request with no credits left does not consume rate-limit capacity", async () => {
+// TODO(F-4): superseded, not weakened. The rate-limit counters now count
+// attempts and are incremented before the credit check, so a 402 consumes an
+// attempt and no later phase restores the old expectation. The burst and
+// attempt-counting tests below are the current contract; this one stays visible
+// as a skipped reminder.
+test(
+  "a request with no credits left does not consume rate-limit capacity",
+  { skip: "superseded by F-4 attempt counting" },
+  async () => {
   const env = makeEnv({ DAILY_CAP: "999" });
   stubFal();
   await env.CREDITS.put(`credit:${DEVICE}`, JSON.stringify({ credits: 0, last: Date.now() }));
@@ -850,7 +858,8 @@ test("a request with no credits left does not consume rate-limit capacity", asyn
   assert.equal(res.status, 402);
   const counterKeys = [...env.CREDITS.map.keys()].filter((k) => k.startsWith("rl:") || k.startsWith("spend:"));
   assert.deepEqual(counterKeys, []);
-});
+  }
+);
 
 test("a failed submit does not count against the daily spending cap", async () => {
   const env = makeEnv({ DAILY_CAP: "999" });
@@ -1044,4 +1053,75 @@ test("a claim read failure does not refund", async () => {
   assert.equal(kv.map.get(`credit:${DEVICE}`).value, charged, "the balance is unchanged");
   assert.equal(creditWrites, 0, "no put is issued and no refund happens");
   assert.equal(kv.map.get("refund:req_12345678").value, "1", "the existing claim is not rewritten");
+});
+
+// ---------------------- F-4: attempts are counted up front, spending is not
+
+test("the rate-limit counters are incremented before the work starts", async () => {
+  const env = makeEnv({ DAILY_CAP: "999" });
+  const kv = env.CREDITS;
+  let rateCountersAtSubmit = null;
+  let spendAtSubmit = null;
+  globalThis.fetch = async (input, init = {}) => {
+    const url = String(input?.url || input);
+    if (url.startsWith("https://queue.fal.run/") && init.method === "POST") {
+      rateCountersAtSubmit = [...kv.map.keys()].filter((k) => k.startsWith("rl:")).sort();
+      spendAtSubmit = kv.map.has(`spend:${new Date().toISOString().slice(0, 10)}`);
+      return new Response(JSON.stringify({ request_id: "req_12345678", queue_position: 0 }), { status: 200 });
+    }
+    return new Response("{}", { status: 404 });
+  };
+
+  const res = await worker.fetch(
+    req("/api/try-on", { method: "POST", body: { imageDataUrl: PNG_1PX, maskDataUrl: MASK, prompt: "Give me a textured crop" } }),
+    env
+  );
+  assert.equal(res.status, 200);
+  assert.equal(rateCountersAtSubmit.length, 2, "both attempt counters exist before fal is called");
+  assert.ok(rateCountersAtSubmit.some((k) => k.startsWith("rl:m:")));
+  assert.ok(rateCountersAtSubmit.some((k) => k.startsWith("rl:d:")));
+  assert.equal(spendAtSubmit, false, "spending is counted only after the job record exists");
+});
+
+test("a burst of concurrent requests sees the same stale count and is refused", async () => {
+  const env = makeEnv({ DAILY_CAP: "999" });
+  const kv = env.CREDITS;
+  const realGet = kv.get.bind(kv);
+  // A fixed count at the limit is what every request in an in-flight burst
+  // reads from KV; the increment must already have happened for each of them.
+  kv.get = async (key) => {
+    if (key.startsWith("rl:m:")) return String(internals.PER_MINUTE_LIMIT);
+    return realGet(key);
+  };
+  const calls = stubFal();
+  const body = { imageDataUrl: PNG_1PX, maskDataUrl: MASK, prompt: "Give me a textured crop" };
+  const results = await Promise.all(
+    Array.from({ length: 12 }, () => worker.fetch(req("/api/try-on", { method: "POST", body }), env))
+  );
+
+  assert.equal(results.filter((r) => r.status === 429).length, 12, "every attempt over the limit is refused");
+  assert.ok(
+    results.filter((r) => r.status !== 429).length <= internals.PER_MINUTE_LIMIT,
+    "at most PER_MINUTE_LIMIT requests may reach fal"
+  );
+  assert.equal(
+    calls.filter((c) => c.url.startsWith("https://queue.fal.run/") && c.init.method === "POST").length,
+    0,
+    "no request over the limit is billed"
+  );
+});
+
+test("a failed submit still counts as a rate-limit attempt but not as spending", async () => {
+  const env = makeEnv({ DAILY_CAP: "999" });
+  stubFal({ failSubmit: true });
+  await worker.fetch(
+    req("/api/try-on", { method: "POST", body: { imageDataUrl: PNG_1PX, maskDataUrl: MASK, prompt: "Give me a textured crop" } }),
+    env
+  );
+
+  const day = new Date().toISOString().slice(0, 10);
+  assert.equal(env.CREDITS.map.get(`rl:d:unknown:${day}`).value, "1", "the attempt is counted");
+  const minuteKeys = [...env.CREDITS.map.keys()].filter((k) => k.startsWith("rl:m:unknown:"));
+  assert.equal(minuteKeys.length, 1, "the attempt is counted per minute");
+  assert.equal(env.CREDITS.map.has(`spend:${day}`), false, "a failed submit never consumes the daily budget");
 });
