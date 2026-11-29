@@ -604,3 +604,78 @@ test("scheduled returns a Promise and never rejects", async () => {
     console.error = original;
   }
 });
+
+// ------------------------------------- P-01: strict credit KV handling
+// A charge that silently failed used to run a generation unpaid, and an
+// unreadable balance used to be read as a full one.
+
+test("a KV read failure refuses the generation instead of granting a free one", async () => {
+  const env = makeEnv({
+    CREDITS: {
+      async get() { throw new Error("KV read is down"); },
+      async put() { throw new Error("KV write is down"); }
+    }
+  });
+  const calls = stubFal();
+  const res = await worker.fetch(
+    req("/api/try-on", { method: "POST", body: { imageDataUrl: PNG_1PX, maskDataUrl: MASK, prompt: "Give me a textured crop" } }),
+    env
+  );
+  assert.equal(res.status, 503);
+  assert.equal((await res.json()).code, "storage");
+  assert.equal(
+    calls.filter((c) => c.url.startsWith("https://queue.fal.run/") && c.init.method === "POST").length,
+    0,
+    "nothing is billed without a charge"
+  );
+});
+
+test("a KV write failure on the charge refuses the generation before fal is called", async () => {
+  const kv = makeKV();
+  const realPut = kv.put.bind(kv);
+  kv.put = async (key, value, opts) => {
+    if (key.startsWith("credit:")) throw new Error("KV write is down");
+    return realPut(key, value, opts);
+  };
+  const env = makeEnv({ CREDITS: kv });
+  const calls = stubFal();
+  const res = await worker.fetch(
+    req("/api/try-on", { method: "POST", body: { imageDataUrl: PNG_1PX, maskDataUrl: MASK, prompt: "Give me a textured crop" } }),
+    env
+  );
+  assert.equal(res.status, 503);
+  assert.equal((await res.json()).code, "storage");
+  assert.equal(calls.filter((c) => c.url.startsWith("https://queue.fal.run/") && c.init.method === "POST").length, 0);
+});
+
+test("a refund write failure still answers JSON and reports the un-refunded balance", async () => {
+  const env = makeEnv({ DAILY_CAP: "999" });
+  const kv = env.CREDITS;
+  const realPut = kv.put.bind(kv);
+  let creditWrites = 0;
+  kv.put = async (key, value, opts) => {
+    if (key.startsWith("credit:")) {
+      creditWrites += 1;
+      if (creditWrites > 1) throw new Error("KV write is down");
+    }
+    return realPut(key, value, opts);
+  };
+  stubFal({ failSubmit: true });
+
+  const original = console.log;
+  console.log = () => {};
+  let res;
+  try {
+    res = await worker.fetch(
+      req("/api/try-on", { method: "POST", body: { imageDataUrl: PNG_1PX, maskDataUrl: MASK, prompt: "Give me a textured crop" } }),
+      env
+    );
+  } finally {
+    console.log = original;
+  }
+
+  assert.equal(res.status, 500);
+  const data = await res.json();
+  assert.equal(data.code, "fal");
+  assert.equal(data.creditsLeft, internals.CREDIT_MAX);
+});

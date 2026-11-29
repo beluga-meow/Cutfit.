@@ -144,6 +144,31 @@ async function kvPut(env, key, value, ttl) {
   try { await env.CREDITS.put(key, value, ttl ? { expirationTtl: ttl } : undefined); } catch { /* ignore */ }
 }
 
+// Strict variants for the keys whose failure has to be visible to the caller.
+//
+// kvGet/kvPut above are cache semantics: a lost write must not break a request.
+// Credit balances, refund claims and job ownership records are not cache. A
+// charge that silently did not land lets a generation run unpaid, and a balance
+// the Worker cannot read must not be treated as a full one, so those call sites
+// use these instead and decide what the failure means.
+async function kvGetStrict(env, key) {
+  if (!env.CREDITS) return { ok: true, value: null };
+  try {
+    return { ok: true, value: await env.CREDITS.get(key) };
+  } catch (err) {
+    return { ok: false, value: null, error: String(err?.message || err).slice(0, 200) };
+  }
+}
+async function kvPutStrict(env, key, value, ttl) {
+  if (!env.CREDITS) return { ok: true };
+  try {
+    await env.CREDITS.put(key, value, ttl ? { expirationTtl: ttl } : undefined);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: String(err?.message || err).slice(0, 200) };
+  }
+}
+
 // ------------------------------------------------------------------ credits
 
 export function creditState(raw, now = Date.now()) {
@@ -173,22 +198,31 @@ async function getCredits(env, device) {
 }
 
 async function saveCredits(env, device, st) {
-  await kvPut(env, `credit:${device}`, JSON.stringify(st), 30 * 24 * 3600);
+  return kvPutStrict(env, `credit:${device}`, JSON.stringify(st), 30 * 24 * 3600);
 }
 
 async function takeCredit(env, device) {
-  const st = await getCredits(env, device);
+  const read = await kvGetStrict(env, `credit:${device}`);
+  // An unreadable balance is not a full one: defaulting to CREDIT_MAX would hand
+  // out free generations for as long as KV is unavailable.
+  if (!read.ok) return { ok: false, state: creditState(null), storage: true };
+  const st = creditState(read.value);
   if (st.credits <= 0) return { ok: false, state: st };
   st.credits -= 1;
-  await saveCredits(env, device, st);
+  const write = await saveCredits(env, device, st);
+  // A charge that did not land is not a charge: the caller has to know, because
+  // the generation it is about to pay for could not be refunded either.
+  if (!write.ok) return { ok: false, state: creditState(read.value), storage: true };
   return { ok: true, state: st };
 }
 
 async function refundCredit(env, device) {
-  const st = await getCredits(env, device);
+  const read = await kvGetStrict(env, `credit:${device}`);
+  const st = creditState(read.ok ? read.value : null);
   st.credits = Math.min(CREDIT_MAX, st.credits + 1);
-  await saveCredits(env, device, st);
-  return st;
+  const write = await saveCredits(env, device, st);
+  if (!write.ok) console.log(JSON.stringify({ kind: "refund_failed" }));
+  return { ok: read.ok && write.ok, state: st };
 }
 
 /**
@@ -536,6 +570,9 @@ const worker = {
       }
 
       const credit = await takeCredit(env, device);
+      if (!credit.ok && credit.storage) {
+        return json({ error: "Credit storage is unavailable. Please try again.", code: "storage" }, 503);
+      }
       if (!credit.ok) {
         return json(
           { error: "No AI credits left on this device. Credits refill over time.", code: "credits", creditsLeft: 0 },
@@ -577,8 +614,8 @@ const worker = {
       }
 
       if (!submitted.ok) {
-        const st = await refundCredit(env, device);
-        return json({ error: submitted.error, code: "fal", creditsLeft: st.credits }, submitted.status || 502);
+        const refund = await refundCredit(env, device);
+        return json({ error: submitted.error, code: "fal", creditsLeft: refund.state.credits }, submitted.status || 502);
       }
 
       await kvPut(env, `job:${submitted.request_id}`, JSON.stringify({ device, ttl, model }), 3600);
