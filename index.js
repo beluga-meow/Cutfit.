@@ -48,6 +48,12 @@ const CREDIT_INTERVAL_MS = 3 * 60 * 60 * 1000;
 const PER_MINUTE_LIMIT = 6;
 const PER_DAY_LIMIT = 40;
 
+// The operation record and the job record have to expire together: a replay
+// that outlives its job hands back a request_id that /api/status answers 404
+// for. One constant, used by both writes, so the pair cannot drift again.
+const JOB_TTL_SECONDS = 3600;
+const OP_TTL_SECONDS = JOB_TTL_SECONDS;
+
 const FRIENDLY = {
   content_policy_violation:
     "The AI safety filter blocked this image. Try a different, clear photo of a face.",
@@ -775,7 +781,7 @@ const worker = {
         env,
         `job:${submitted.request_id}`,
         JSON.stringify({ device, ttl, model }),
-        3600
+        JOB_TTL_SECONDS
       );
       if (!jobStored.ok) {
         // fal created (and billed) the job, but /api/status resolves a job from
@@ -808,7 +814,7 @@ const worker = {
           env,
           `op:${operationId}`,
           JSON.stringify({ device, reply }),
-          6 * 3600
+          OP_TTL_SECONDS
         );
         if (!saved.ok) console.log(JSON.stringify({ kind: "operation_write_failed" }));
       }

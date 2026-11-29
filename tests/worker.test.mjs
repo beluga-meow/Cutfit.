@@ -1215,3 +1215,30 @@ test("a device-less oversized request is rejected before the body is parsed", as
   assert.equal(accepted.status, 200, "an authenticated upload is still read and accepted");
   assert.equal(calls2.filter((c) => c.url.startsWith("https://queue.fal.run/") && c.init.method === "POST").length, 1);
 });
+
+// ------------------- F-8: the operation record may not outlive the job record
+
+test("the operation record does not outlive the job record", async () => {
+  const env = makeEnv({ DAILY_CAP: "999" });
+  const kv = env.CREDITS;
+  const ttls = new Map();
+  const realPut = kv.put.bind(kv);
+  kv.put = async (key, value, opts) => {
+    ttls.set(key, opts?.expirationTtl);
+    return realPut(key, value, opts);
+  };
+  stubFal();
+
+  const res = await worker.fetch(
+    req("/api/try-on", {
+      method: "POST",
+      body: { imageDataUrl: PNG_1PX, maskDataUrl: MASK, prompt: "Give me a textured crop" },
+      headers: { "X-Operation-Id": "ttl-operation-1" }
+    }),
+    env
+  );
+  assert.equal(res.status, 200);
+
+  assert.equal(ttls.get("op:ttl-operation-1"), ttls.get("job:req_12345678"), "one constant, one lifetime");
+  assert.equal(ttls.get("op:ttl-operation-1"), 3600);
+});
