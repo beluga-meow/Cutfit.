@@ -824,3 +824,56 @@ test("a device id in the query is accepted for credit reads", async () => {
   const none = await worker.fetch(req("/api/credits", { device: null }), env);
   assert.equal(none.status, 400);
 });
+
+// ------------------------------- P-05: quota is spent only by accepted requests
+
+test("a rejected request does not consume rate-limit capacity", async () => {
+  const env = makeEnv({ DAILY_CAP: "999" });
+  stubFal();
+  const bad = { imageDataUrl: "https://example.com/x.png", prompt: "Give me a textured crop" };
+  for (let i = 0; i < 7; i += 1) {
+    const res = await worker.fetch(req("/api/try-on", { method: "POST", body: bad }), env);
+    assert.equal(res.status, 400);
+  }
+  const counterKeys = [...env.CREDITS.map.keys()].filter((k) => k.startsWith("rl:") || k.startsWith("spend:"));
+  assert.deepEqual(counterKeys, [], "a 400 must not spend a slot");
+});
+
+test("a request with no credits left does not consume rate-limit capacity", async () => {
+  const env = makeEnv({ DAILY_CAP: "999" });
+  stubFal();
+  await env.CREDITS.put(`credit:${DEVICE}`, JSON.stringify({ credits: 0, last: Date.now() }));
+  const res = await worker.fetch(
+    req("/api/try-on", { method: "POST", body: { imageDataUrl: PNG_1PX, maskDataUrl: MASK, prompt: "Give me a textured crop" } }),
+    env
+  );
+  assert.equal(res.status, 402);
+  const counterKeys = [...env.CREDITS.map.keys()].filter((k) => k.startsWith("rl:") || k.startsWith("spend:"));
+  assert.deepEqual(counterKeys, []);
+});
+
+test("a failed submit does not count against the daily spending cap", async () => {
+  const env = makeEnv({ DAILY_CAP: "999" });
+  stubFal({ failSubmit: true });
+  await worker.fetch(
+    req("/api/try-on", { method: "POST", body: { imageDataUrl: PNG_1PX, maskDataUrl: MASK, prompt: "Give me a textured crop" } }),
+    env
+  );
+  assert.equal(env.CREDITS.map.has(`spend:${new Date().toISOString().slice(0, 10)}`), false);
+});
+
+test("an accepted request spends one slot in each counter", async () => {
+  const env = makeEnv({ DAILY_CAP: "999" });
+  stubFal();
+  const res = await worker.fetch(
+    req("/api/try-on", { method: "POST", body: { imageDataUrl: PNG_1PX, maskDataUrl: MASK, prompt: "Give me a textured crop" } }),
+    env
+  );
+  assert.equal(res.status, 200);
+
+  const day = new Date().toISOString().slice(0, 10);
+  assert.equal(env.CREDITS.map.get(`spend:${day}`).value, "1");
+  assert.equal(env.CREDITS.map.get(`rl:d:unknown:${day}`).value, "1");
+  const minuteKeys = [...env.CREDITS.map.keys()].filter((k) => k.startsWith("rl:m:unknown:"));
+  assert.equal(minuteKeys.length, 1);
+});

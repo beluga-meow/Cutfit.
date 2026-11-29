@@ -294,6 +294,24 @@ async function bumpCounter(env, key, ttl) {
   return next;
 }
 
+/**
+ * Increment several counters without caring whether each one lands.
+ *
+ * Quota accounting is advisory: the pre-flight reads bound how many requests can
+ * slip through, so a lost increment can only let one extra request use a slot.
+ * It must never fail a job that fal has already accepted and billed.
+ */
+async function bumpCounters(env, entries) {
+  for (const [key, ttl] of entries) {
+    const current = Number(await kvGet(env, key)) || 0;
+    const written = await kvPutStrict(env, key, String(current + 1), ttl);
+    if (!written.ok) {
+      // Prefix only: the full key carries the caller's IP address.
+      console.log(JSON.stringify({ kind: "counter_failed", prefix: key.split(":").slice(0, 2).join(":") }));
+    }
+  }
+}
+
 async function checkTurnstile(env, request, token) {
   if (!env.TURNSTILE_SECRET) return true;
   if (!token) return false;
@@ -616,22 +634,29 @@ const worker = {
       }
 
       // Rate limits (KV counters; approximate by design, see README).
+      //
+      // These reads only decide whether the request may start. The increments
+      // happen once the job exists, so a request that is rejected here, that
+      // runs out of credits, or whose submission fails no longer burns a slot of
+      // the caller's own quota.
       const ip = clientIp(request);
       const minuteKey = `rl:m:${ip}:${Math.floor(Date.now() / 60000)}`;
-      const minuteHits = await bumpCounter(env, minuteKey, 120);
-      if (minuteHits > PER_MINUTE_LIMIT) {
+      const minuteHits = Number(await kvGet(env, minuteKey)) || 0;
+      if (minuteHits >= PER_MINUTE_LIMIT) {
         return json({ error: "Too many requests. Wait a minute and try again.", code: "rate" }, 429, {
           "Retry-After": "60"
         });
       }
-      const dayHits = await bumpCounter(env, `rl:d:${ip}:${today()}`, 2 * 24 * 3600);
-      if (dayHits > PER_DAY_LIMIT) {
+      const dayKey = `rl:d:${ip}:${today()}`;
+      const dayHits = Number(await kvGet(env, dayKey)) || 0;
+      if (dayHits >= PER_DAY_LIMIT) {
         return json({ error: "Daily limit reached for this network. Try again tomorrow.", code: "rate_day" }, 429);
       }
 
       const cap = intEnv(env.DAILY_CAP, 150);
-      const spend = await bumpCounter(env, `spend:${today()}`, 3 * 24 * 3600);
-      if (spend > cap) {
+      const spendKey = `spend:${today()}`;
+      const spend = Number(await kvGet(env, spendKey)) || 0;
+      if (spend >= cap) {
         return json({ error: "Cutfit has hit today’s global AI limit. Please try again tomorrow.", code: "cap" }, 503);
       }
 
@@ -702,6 +727,11 @@ const worker = {
         );
       }
       console.log(JSON.stringify({ kind: "generation", model, maskSource, requestId: submitted.request_id }));
+      await bumpCounters(env, [
+        [minuteKey, 120],
+        [dayKey, 2 * 24 * 3600],
+        [spendKey, 3 * 24 * 3600]
+      ]);
 
       const reply = {
         success: true,
