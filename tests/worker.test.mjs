@@ -877,3 +877,79 @@ test("an accepted request spends one slot in each counter", async () => {
   const minuteKeys = [...env.CREDITS.map.keys()].filter((k) => k.startsWith("rl:m:unknown:"));
   assert.equal(minuteKeys.length, 1);
 });
+
+// ------------------------------------- P-07: Turnstile needs an explicit switch
+
+test("the config advertises Turnstile, never the secret, and stays inactive by default", async () => {
+  const env = makeEnv({ DAILY_CAP: "999", TURNSTILE_SECRET: "secret-value", TURNSTILE_SITE_KEY: "site-key" });
+  const res = await worker.fetch(req("/api/config", { device: null, origin: null }), env);
+  const data = await res.json();
+  assert.equal(data.turnstileSiteKey, "site-key");
+  assert.deepEqual(data.turnstile, { siteKey: "site-key", configured: true, enforce: false, active: false });
+  assert.equal(JSON.stringify(data).includes("secret-value"), false);
+
+  stubFal();
+  const tryOn = await worker.fetch(
+    req("/api/try-on", { method: "POST", body: { imageDataUrl: PNG_1PX, maskDataUrl: MASK, prompt: "Give me a textured crop" } }),
+    env
+  );
+  assert.equal(tryOn.status, 200, "a configured but not enforcing deployment never blocks");
+});
+
+test("a secret without a site key is still not enforcing", async () => {
+  const env = makeEnv({ TURNSTILE_SECRET: "secret-value", TURNSTILE_ENFORCE: "true" });
+  const data = await (await worker.fetch(req("/api/config", { device: null, origin: null }), env)).json();
+  assert.equal(data.turnstile.configured, false);
+  assert.equal(data.turnstile.active, false);
+});
+
+test("an enforcing deployment needs a fresh token and never leaks the secret", async () => {
+  const env = makeEnv({
+    DAILY_CAP: "999",
+    TURNSTILE_SECRET: "secret-value",
+    TURNSTILE_SITE_KEY: "site-key",
+    TURNSTILE_ENFORCE: "true"
+  });
+  const calls = stubFal();
+  const falFetchImpl = globalThis.fetch;
+  globalThis.fetch = async (input, init = {}) => {
+    const url = String(input?.url || input);
+    if (url.startsWith("https://challenges.cloudflare.com/")) {
+      calls.push({ url, init });
+      const token = init.body && typeof init.body.get === "function" ? String(init.body.get("response") || "") : "";
+      const ok = token === "fresh-token";
+      return new Response(
+        JSON.stringify(ok ? { success: true } : { success: false, "error-codes": ["timeout-or-duplicate"] }),
+        { status: 200 }
+      );
+    }
+    return falFetchImpl(input, init);
+  };
+
+  const body = { imageDataUrl: PNG_1PX, maskDataUrl: MASK, prompt: "Give me a textured crop" };
+
+  const missing = await worker.fetch(req("/api/try-on", { method: "POST", body }), env);
+  assert.equal(missing.status, 403);
+  assert.equal((await missing.json()).code, "turnstile");
+  assert.equal(
+    calls.filter((c) => c.url.startsWith("https://queue.fal.run/") && c.init.method === "POST").length,
+    0,
+    "a rejected challenge never reaches fal"
+  );
+
+  const stale = await worker.fetch(
+    req("/api/try-on", { method: "POST", body: { ...body, turnstile: "stale-token" } }),
+    env
+  );
+  assert.equal(stale.status, 403);
+  const staleBody = await stale.text();
+  assert.equal(staleBody.includes("secret-value"), false, "the secret stays server-side");
+  assert.match(staleBody, /spam check failed/i);
+
+  const accepted = await worker.fetch(
+    req("/api/try-on", { method: "POST", body: { ...body, turnstile: "fresh-token" } }),
+    env
+  );
+  assert.equal(accepted.status, 200);
+  assert.equal(calls.filter((c) => c.url.startsWith("https://challenges.cloudflare.com/")).length, 2);
+});

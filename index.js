@@ -312,8 +312,26 @@ async function bumpCounters(env, entries) {
   }
 }
 
+/**
+ * Turnstile is opt-in and stays off until all three pieces are present.
+ *
+ * Verification used to switch on as soon as TURNSTILE_SECRET existed, which
+ * silently rejected every client that sends no token (the page renders no
+ * widget and index.html does not allow challenges.cloudflare.com). It now needs
+ * the secret, the public site key and TURNSTILE_ENFORCE="true"; until then the
+ * challenge is advertised by /api/config and nothing blocks a request.
+ */
+function turnstileMode(env) {
+  const siteKey = env.TURNSTILE_SITE_KEY || null;
+  const configured = Boolean(env.TURNSTILE_SECRET && siteKey);
+  const enforce = String(env.TURNSTILE_ENFORCE || "").trim().toLowerCase() === "true";
+  return { siteKey, configured, enforce, active: configured && enforce };
+}
+
 async function checkTurnstile(env, request, token) {
   if (!env.TURNSTILE_SECRET) return true;
+  // A missing token and an already-spent one ("timeout-or-duplicate") both mean
+  // the same thing to the caller: reload and solve the challenge again.
   if (!token) return false;
   try {
     const body = new FormData();
@@ -508,6 +526,7 @@ const worker = {
     }
 
     if (path === "/api/config" && request.method === "GET") {
+      const bot = turnstileMode(env);
       return json({
         apiVersion: 3,
         model: MODEL,
@@ -516,7 +535,8 @@ const worker = {
         creditIntervalMs: CREDIT_INTERVAL_MS,
         perDayLimit: PER_DAY_LIMIT,
         dailyCap: intEnv(env.DAILY_CAP, 150),
-        turnstileSiteKey: env.TURNSTILE_SITE_KEY || null,
+        turnstileSiteKey: bot.siteKey,
+        turnstile: bot,
         features: { aiV2: true, resultTtlSeconds: intEnv(env.RESULT_TTL_SECONDS, 900) }
       });
     }
@@ -628,7 +648,7 @@ const worker = {
         safeSeed = n;
       }
 
-      if (env.TURNSTILE_SECRET) {
+      if (turnstileMode(env).active) {
         const okBot = await checkTurnstile(env, request, turnstile);
         if (!okBot) return json({ error: "Spam check failed. Please reload and try again.", code: "turnstile" }, 403);
       }
