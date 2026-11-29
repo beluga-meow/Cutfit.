@@ -278,7 +278,15 @@ async function refundCredit(env, device) {
 async function refundCreditOnce(env, device, id) {
   if (!env.CREDITS) return { refunded: false, state: creditState(null) };
   const key = `refund:${id}`;
-  if (await kvGet(env, key)) return { refunded: false, state: await getCredits(env, device) };
+  // A claim that cannot be read is not a claim that does not exist. kvGet
+  // answers null on a thrown read, which would look like "no refund yet" and
+  // refund a second time; the strict read makes the failure visible instead.
+  const existing = await kvGetStrict(env, key);
+  if (!existing.ok) {
+    console.log(JSON.stringify({ kind: "refund_claim_read_failed" }));
+    return { refunded: false, state: await getCredits(env, device) };
+  }
+  if (existing.value) return { refunded: false, state: await getCredits(env, device) };
   const claim = await kvPutStrict(env, key, "1", 6 * 3600);
   // The claim is what keeps the refund at most once. If it cannot be written the
   // credit is deliberately left alone: a balance one credit too low is

@@ -998,3 +998,50 @@ test("a refund read failure leaves the stored balance untouched", async () => {
   assert.equal(kv.map.get(`credit:${DEVICE}`).value, charged, "the stored balance is byte-identical to the seed");
   assert.equal(creditWrites, 0, "an unreadable balance is never overwritten");
 });
+
+// ----------------------- F-2: a claim that cannot be read must not refund again
+
+test("a claim read failure does not refund", async () => {
+  const env = makeEnv({ DAILY_CAP: "999" });
+  const kv = env.CREDITS;
+  const realGet = kv.get.bind(kv);
+  const realPut = kv.put.bind(kv);
+  let claimReadsFail = false;
+  let creditWrites = 0;
+  kv.get = async (key) => {
+    if (claimReadsFail && key.startsWith("refund:")) throw new Error("KV read is down");
+    return realGet(key);
+  };
+  kv.put = async (key, value, opts) => {
+    if (key.startsWith("credit:")) creditWrites += 1;
+    return realPut(key, value, opts);
+  };
+
+  stubFal({ failStatus: true });
+  const start = await worker.fetch(
+    req("/api/try-on", { method: "POST", body: { imageDataUrl: PNG_1PX, maskDataUrl: MASK, prompt: "Give me a textured crop" } }),
+    env
+  );
+  assert.equal(start.status, 200);
+
+  const charged = kv.map.get(`credit:${DEVICE}`).value;
+  // The claim already exists: an earlier poll refunded this job.
+  await realPut("refund:req_12345678", "1", { expirationTtl: 3600 });
+  creditWrites = 0;
+
+  const original = console.log;
+  console.log = () => {};
+  let poll;
+  try {
+    claimReadsFail = true;
+    poll = await worker.fetch(req("/api/status?id=req_12345678"), env);
+  } finally {
+    claimReadsFail = false;
+    console.log = original;
+  }
+
+  assert.equal((await poll.json()).status, "FAILED");
+  assert.equal(kv.map.get(`credit:${DEVICE}`).value, charged, "the balance is unchanged");
+  assert.equal(creditWrites, 0, "no put is issued and no refund happens");
+  assert.equal(kv.map.get("refund:req_12345678").value, "1", "the existing claim is not rewritten");
+});
