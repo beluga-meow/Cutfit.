@@ -256,11 +256,15 @@ async function takeCredit(env, device) {
 
 async function refundCredit(env, device) {
   const read = await kvGetStrict(env, `credit:${device}`);
-  const st = creditState(read.ok ? read.value : null);
+  // A failed read is not an empty balance. Building a default state here and
+  // writing it back would replace the real record with CREDIT_MAX + 1, so the
+  // refund is abandoned instead: the charge stays visible and recoverable.
+  if (!read.ok) return { ok: false, state: creditState(null) };
+  const st = creditState(read.value);
   st.credits = Math.min(CREDIT_MAX, st.credits + 1);
   const write = await saveCredits(env, device, st);
   if (!write.ok) console.log(JSON.stringify({ kind: "refund_failed" }));
-  return { ok: read.ok && write.ok, state: st };
+  return { ok: write.ok, state: st };
 }
 
 /**

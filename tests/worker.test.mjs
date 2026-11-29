@@ -953,3 +953,48 @@ test("an enforcing deployment needs a fresh token and never leaks the secret", a
   assert.equal(accepted.status, 200);
   assert.equal(calls.filter((c) => c.url.startsWith("https://challenges.cloudflare.com/")).length, 2);
 });
+
+// ------------------------------------- F-1: a failed refund read is not a refund
+
+test("a refund read failure leaves the stored balance untouched", async () => {
+  const env = makeEnv({ DAILY_CAP: "999" });
+  const kv = env.CREDITS;
+  const realGet = kv.get.bind(kv);
+  const realPut = kv.put.bind(kv);
+  let creditReadsFail = false;
+  let creditWrites = 0;
+  kv.get = async (key) => {
+    if (creditReadsFail && key.startsWith("credit:")) throw new Error("KV read is down");
+    return realGet(key);
+  };
+  kv.put = async (key, value, opts) => {
+    if (key.startsWith("credit:")) creditWrites += 1;
+    return realPut(key, value, opts);
+  };
+
+  stubFal({ failStatus: true });
+  const start = await worker.fetch(
+    req("/api/try-on", { method: "POST", body: { imageDataUrl: PNG_1PX, maskDataUrl: MASK, prompt: "Give me a textured crop" } }),
+    env
+  );
+  assert.equal(start.status, 200);
+
+  const charged = kv.map.get(`credit:${DEVICE}`).value;
+  assert.equal(JSON.parse(charged).credits, internals.CREDIT_MAX - 1);
+  creditWrites = 0;
+
+  const original = console.log;
+  console.log = () => {};
+  let poll;
+  try {
+    creditReadsFail = true;
+    poll = await worker.fetch(req("/api/status?id=req_12345678"), env);
+  } finally {
+    creditReadsFail = false;
+    console.log = original;
+  }
+
+  assert.equal((await poll.json()).status, "FAILED");
+  assert.equal(kv.map.get(`credit:${DEVICE}`).value, charged, "the stored balance is byte-identical to the seed");
+  assert.equal(creditWrites, 0, "an unreadable balance is never overwritten");
+});
