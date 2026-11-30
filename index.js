@@ -691,9 +691,36 @@ const worker = {
         if (!okBot) return json({ error: "Spam check failed. Please reload and try again.", code: "turnstile" }, 403);
       }
 
+      // The spending counter counts SUCCESSES instead: read here, compared before
+      // any work starts, and incremented only after the job record is written
+      // below, so a rejected, unpaid or failed request never consumes the day's
+      // global budget. `>=` matches the pre-existing cap semantics, where
+      // DAILY_CAP=1 allows exactly one generation.
+      const cap = intEnv(env.DAILY_CAP, 150);
+      const spendKey = `spend:${today()}`;
+      const spend = Number(await kvGet(env, spendKey)) || 0;
+      if (spend >= cap) {
+        return json({ error: "Cutfit has hit today’s global AI limit. Please try again tomorrow.", code: "cap" }, 503);
+      }
+
+      // The balance is read before the attempt counters are touched. Counting an
+      // attempt ahead of this check made a device with no credits burn a minute
+      // and a day slot on every tap, and stay rate-limited after it topped up.
+      // This read has no side effect; the charge below still happens after both
+      // counters, so a burst cannot drain credits before the limiter sees it, and
+      // takeCredit re-reads and re-checks the balance before it charges.
+      const balance = await kvGetStrict(env, `credit:${device}`);
+      if (!balance.ok) {
+        return json({ error: "Credit storage is unavailable. Please try again.", code: "storage" }, 503);
+      }
+      if (creditState(balance.value).credits <= 0) {
+        return json(
+          { error: "No AI credits left on this device. Credits refill over time.", code: "credits", creditsLeft: 0 },
+          402
+        );
+      }
+
       // Rate limits (KV counters; approximate by design, see README).
-      //
-      // Two different policies, on purpose.
       //
       // The per-minute and per-day counters count ATTEMPTS, so they are
       // incremented here, before any work starts, and compared with the original
@@ -701,7 +728,9 @@ const worker = {
       // Incrementing after the fal call left the read-to-write window as long as
       // a network round trip, so a burst all read the same stale value and every
       // request passed. Over-counting an attempt is correct here: the limit
-      // exists to stop attempts, not to account for successes.
+      // exists to stop attempts, not to account for successes. Only a request
+      // that can actually run reaches this point: a rejected body, a spent global
+      // cap and an empty balance all return above without touching a counter.
       const ip = clientIp(request);
       const minuteKey = `rl:m:${ip}:${Math.floor(Date.now() / 60000)}`;
       const minuteHits = await bumpCounter(env, minuteKey, 120);
@@ -714,18 +743,6 @@ const worker = {
       const dayHits = await bumpCounter(env, dayKey, 2 * 24 * 3600);
       if (dayHits > PER_DAY_LIMIT) {
         return json({ error: "Daily limit reached for this network. Try again tomorrow.", code: "rate_day" }, 429);
-      }
-
-      // The spending counter counts SUCCESSES instead: read here, compared before
-      // any work starts, and incremented only after the job record is written
-      // below, so a rejected, unpaid or failed request never consumes the day's
-      // global budget. `>=` matches the pre-existing cap semantics, where
-      // DAILY_CAP=1 allows exactly one generation.
-      const cap = intEnv(env.DAILY_CAP, 150);
-      const spendKey = `spend:${today()}`;
-      const spend = Number(await kvGet(env, spendKey)) || 0;
-      if (spend >= cap) {
-        return json({ error: "Cutfit has hit today’s global AI limit. Please try again tomorrow.", code: "cap" }, 503);
       }
 
       const credit = await takeCredit(env, device);

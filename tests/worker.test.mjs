@@ -870,15 +870,9 @@ test("a rejected request does not consume rate-limit capacity", async () => {
   assert.deepEqual(counterKeys, [], "a 400 must not spend a slot");
 });
 
-// TODO(F-4): superseded, not weakened. The rate-limit counters now count
-// attempts and are incremented before the credit check, so a 402 consumes an
-// attempt and no later phase restores the old expectation. The burst and
-// attempt-counting tests below are the current contract; this one stays visible
-// as a skipped reminder.
-test(
-  "a request with no credits left does not consume rate-limit capacity",
-  { skip: "superseded by F-4 attempt counting" },
-  async () => {
+// G-1 restores the original behaviour: the balance is read before the attempt
+// counters, so a 402 costs nothing. Un-skipped, not rewritten.
+test("a request with no credits left does not consume rate-limit capacity", async () => {
   const env = makeEnv({ DAILY_CAP: "999" });
   stubFal();
   await env.CREDITS.put(`credit:${DEVICE}`, JSON.stringify({ credits: 0, last: Date.now() }));
@@ -889,8 +883,22 @@ test(
   assert.equal(res.status, 402);
   const counterKeys = [...env.CREDITS.map.keys()].filter((k) => k.startsWith("rl:") || k.startsWith("spend:"));
   assert.deepEqual(counterKeys, []);
+});
+
+test("a 402 leaves both rate-limit counters untouched", async () => {
+  const env = makeEnv({ DAILY_CAP: "999" });
+  stubFal();
+  await env.CREDITS.put(`credit:${DEVICE}`, JSON.stringify({ credits: 0, last: Date.now() }));
+  const body = { imageDataUrl: PNG_1PX, maskDataUrl: MASK, prompt: "Give me a textured crop" };
+
+  for (let i = 0; i < 3; i += 1) {
+    const res = await worker.fetch(req("/api/try-on", { method: "POST", body }), env);
+    assert.equal(res.status, 402);
   }
-);
+
+  const counters = [...env.CREDITS.map.keys()].filter((k) => k.startsWith("rl:") || k.startsWith("spend:"));
+  assert.deepEqual(counters, [], "three refused taps must not burn an attempt");
+});
 
 test("a failed submit does not count against the daily spending cap", async () => {
   const env = makeEnv({ DAILY_CAP: "999" });
