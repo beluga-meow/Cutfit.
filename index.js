@@ -605,8 +605,14 @@ const worker = {
       // check below runs after the body is read, so without this an
       // unauthenticated caller could make the Worker parse a large body first.
       if (!resolveDeviceId(request, null, url)) {
-        const declared = Number(request.headers.get("Content-Length") || 0);
-        if (Number.isFinite(declared) && declared > DEVICE_GUARD_BYTES) {
+        // A missing Content-Length means a chunked body whose size is unknown
+        // here. Treat that as oversized for a device-less request: reading `0`
+        // for an absent header let a chunked upload skip the guard entirely and
+        // be parsed anyway. Browsers send Content-Length for a string body, so
+        // real clients are unaffected.
+        const declared = request.headers.get("Content-Length");
+        const size = declared === null ? Infinity : Number(declared);
+        if (!Number.isFinite(size) || size > DEVICE_GUARD_BYTES) {
           return json({ error: "Missing device id.", code: "device" }, 400);
         }
       }

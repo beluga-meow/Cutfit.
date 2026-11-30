@@ -833,11 +833,21 @@ test("a refund claim that cannot be written leaves the credit charged", async ()
 test("a device id in the body is accepted when the header is missing", async () => {
   const env = makeEnv({ DAILY_CAP: "999" });
   stubFal();
+  const payload = JSON.stringify({
+    deviceId: DEVICE,
+    imageDataUrl: PNG_1PX,
+    maskDataUrl: MASK,
+    prompt: "Give me a textured crop"
+  });
   const res = await worker.fetch(
     req("/api/try-on", {
       method: "POST",
       device: null,
-      body: { deviceId: DEVICE, imageDataUrl: PNG_1PX, maskDataUrl: MASK, prompt: "Give me a textured crop" }
+      body: payload,
+      // This test is about the missing X-Device-Id header. A browser always
+      // sends Content-Length for a string body, and the device guard treats an
+      // absent length as an unknown-size (chunked) upload.
+      headers: { "Content-Length": String(payload.length) }
     }),
     env
   );
@@ -1292,4 +1302,23 @@ test("two devices using the same operation id each get their own job and neither
   assert.equal(retryData.replayed, true);
   assert.equal(retryData.request_id, firstData.request_id);
   assert.equal(submits.length, 2, "the retry submits nothing new");
+});
+
+// ------------------- G-3: a chunked device-less body is refused unread
+
+test("a device-less request with no Content-Length is rejected before the body is parsed", async () => {
+  const payload = JSON.stringify({
+    imageDataUrl: "data:image/png;base64," + "A".repeat(70000),
+    prompt: "Give me a textured crop"
+  });
+  const request = req("/api/try-on", { method: "POST", device: null, body: payload });
+  assert.equal(request.headers.get("Content-Length"), null, "the test really sends no length");
+
+  const calls = stubFal();
+  const res = await worker.fetch(request, makeEnv());
+
+  assert.equal(res.status, 400);
+  assert.equal((await res.json()).code, "device");
+  assert.equal(request.bodyUsed, false, "the body is never read");
+  assert.equal(calls.length, 0, "nothing reaches fal");
 });
