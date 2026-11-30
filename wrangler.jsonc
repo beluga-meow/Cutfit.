@@ -51,7 +51,8 @@
   "previews": {
     "vars": {
       "ALLOWED_ORIGIN": "https://beluga-meow.github.io",
-      "DAILY_CAP": "150",
+      // A sandbox must not be able to burn a full production day of capacity.
+      "DAILY_CAP": "20",
       "RESULT_TTL_SECONDS": "900"
     },
     "kv_namespaces": [
