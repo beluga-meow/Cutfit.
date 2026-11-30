@@ -633,14 +633,16 @@ const worker = {
       // retries must get that job back rather than a second one.
       const operationId = readOperationId(request, body);
       if (operationId) {
-        const seen = await kvGetStrict(env, `op:${operationId}`);
+        const seen = await kvGetStrict(env, `op:${device}:${operationId}`);
         if (seen.ok && seen.value) {
           try {
             const stored = JSON.parse(seen.value);
             // The record is bound to the device that created it: an operation id
             // is a capability for one job, not a public handle. A different
             // device is handled as a new request instead of answered 403,
-            // because a 403 would confirm that the id exists.
+            // because a 403 would confirm that the id exists. The key itself is
+            // namespaced by device as well, so another device using the same id
+            // can neither read nor overwrite this device's record.
             if (stored && stored.device === device && stored.reply) {
               console.log(JSON.stringify({ kind: "operation_replay", operationId }));
               return json({ ...stored.reply, replayed: true });
@@ -829,7 +831,7 @@ const worker = {
         // fail a job that fal has already accepted and billed.
         const saved = await kvPutStrict(
           env,
-          `op:${operationId}`,
+          `op:${device}:${operationId}`,
           JSON.stringify({ device, reply }),
           OP_TTL_SECONDS
         );

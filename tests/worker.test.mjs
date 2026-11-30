@@ -1247,6 +1247,49 @@ test("the operation record does not outlive the job record", async () => {
   );
   assert.equal(res.status, 200);
 
-  assert.equal(ttls.get("op:ttl-operation-1"), ttls.get("job:req_12345678"), "one constant, one lifetime");
-  assert.equal(ttls.get("op:ttl-operation-1"), 3600);
+  assert.equal(ttls.get(`op:${DEVICE}:ttl-operation-1`), ttls.get("job:req_12345678"), "one constant, one lifetime");
+  assert.equal(ttls.get(`op:${DEVICE}:ttl-operation-1`), 3600);
+});
+
+// ------------------- G-2: the operation record is keyed per device
+
+test("two devices using the same operation id each get their own job and neither overwrites the other's record", async () => {
+  const env = makeEnv({ DAILY_CAP: "999" });
+  const submits = [];
+  globalThis.fetch = async (input, init = {}) => {
+    const url = String(input?.url || input);
+    if (url.startsWith("https://queue.fal.run/") && init.method === "POST") {
+      submits.push(JSON.parse(init.body));
+      return new Response(JSON.stringify({ request_id: `req_device${submits.length}0000000`, queue_position: 0 }), {
+        status: 200
+      });
+    }
+    return new Response("{}", { status: 404 });
+  };
+  const body = { imageDataUrl: PNG_1PX, maskDataUrl: MASK, prompt: "Give me a textured crop" };
+  const headers = { "X-Operation-Id": "shared-operation-2" };
+
+  const first = await worker.fetch(req("/api/try-on", { method: "POST", body, headers }), env);
+  const firstData = await first.json();
+  assert.equal(first.status, 200, JSON.stringify(firstData));
+
+  const second = await worker.fetch(
+    req("/api/try-on", { method: "POST", body, headers, device: "device-other-1234" }),
+    env
+  );
+  const secondData = await second.json();
+  assert.equal(second.status, 200, JSON.stringify(secondData));
+
+  assert.notEqual(firstData.request_id, secondData.request_id, "each device gets its own job");
+  assert.equal(secondData.replayed, undefined, "the second device is never handed the first's reply");
+  assert.equal(env.CREDITS.map.has(`op:${DEVICE}:shared-operation-2`), true);
+  assert.equal(env.CREDITS.map.has("op:device-other-1234:shared-operation-2"), true);
+  assert.equal(env.CREDITS.map.has("op:shared-operation-2"), false, "no un-namespaced key exists");
+
+  // The first device's retry still replays its own job, not the second's.
+  const retry = await worker.fetch(req("/api/try-on", { method: "POST", body, headers }), env);
+  const retryData = await retry.json();
+  assert.equal(retryData.replayed, true);
+  assert.equal(retryData.request_id, firstData.request_id);
+  assert.equal(submits.length, 2, "the retry submits nothing new");
 });
