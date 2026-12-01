@@ -388,6 +388,64 @@ export function judge({ landmarks, pose, pixels, size, center, occlusion = [] })
 
 // ------------------------------------------------------------- image input
 
+/** Longest edge kept when a picked photo is first read. */
+export const MAX_PHOTO_EDGE = 1600;
+
+function decodeViaImg(file) {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
+    img.onerror = () => { URL.revokeObjectURL(url); resolve(null); };
+    img.src = url;
+  });
+}
+
+/**
+ * Read a photo the user picked, with an error that names the real cause.
+ * The returned canvas is downscaled to MAX_PHOTO_EDGE and re-encoded on draw,
+ * so callers serialise it as JPEG (tryon.js does that before /api/try-on) and
+ * stay well under the Worker's body cap.
+ */
+export async function readPhoto(file) {
+  if (!file) throw new ScanError("No photo was chosen.", "noFile");
+  const name = String(file.name || "").toLowerCase();
+  const type = String(file.type || "");
+
+  if (/\.(heic|heif)$/.test(name) || /heic|heif/.test(type)) {
+    throw new ScanError(
+      "HEIC photos aren't supported here. Set your camera to JPEG, or export the photo as JPG first.",
+      "heic"
+    );
+  }
+  if (!type.startsWith("image/") && !/\.(jpe?g|png|webp)$/.test(name)) {
+    throw new ScanError("That file isn't a photo. Pick a JPG, PNG or WebP image.", "format");
+  }
+
+  let bitmap = null;
+  try {
+    bitmap = await createImageBitmap(file);
+  } catch {
+    bitmap = await decodeViaImg(file);
+  }
+  const w = bitmap?.width || bitmap?.naturalWidth || 0;
+  const h = bitmap?.height || bitmap?.naturalHeight || 0;
+  if (!w || !h) {
+    throw new ScanError(
+      "That photo couldn't be opened. It may be damaged, or in a format this browser can't decode — try exporting it as a JPG.",
+      "decode"
+    );
+  }
+
+  const scale = Math.min(1, MAX_PHOTO_EDGE / Math.max(w, h));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(w * scale);
+  canvas.height = Math.round(h * scale);
+  canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close?.();
+  return canvas;
+}
+
 /** Normalise any source into a working canvas (max 1024px on the long edge). */
 export function toWorkingCanvas(source, max = 1024) {
   const w = source.videoWidth || source.naturalWidth || source.width;

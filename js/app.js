@@ -350,7 +350,7 @@ async function captureFrame() {
 
 async function handleFile(file) {
   if (!file) return;
-  if (!file.type.startsWith("image/")) {
+  if (!file.type.startsWith("image/") && !/\.(jpe?g|png|webp)$/i.test(file.name || "")) {
     setStatus("msg", "Please choose an image file.", "warn");
     return;
   }
@@ -363,16 +363,13 @@ async function handleFile(file) {
     setStatus("msg", t("scan.consentRequired"), "warn");
     return;
   }
-  const url = URL.createObjectURL(file);
   try {
-    const img = await new Promise((resolve, reject) => {
-      const i = new Image();
-      i.onload = () => resolve(i);
-      i.onerror = () => reject(new Error("That file didn’t open. Try a JPG or PNG photo."));
-      i.src = url;
-    });
+    // One reader for every photo: it names the real cause (HEIC, not a photo,
+    // undecodable) instead of blaming the format, and it downscales to 1600px
+    // so the JPEG handed to /api/try-on stays under the body cap.
+    const photo = await Scan.readPhoto(file);
     setStatus("msg", "Analyzing your photo…", "info");
-    const result = await Scan.analyzeImage(img);
+    const result = await Scan.analyzeImage(photo);
     if ($("sideUpload")?.checked) state.sideScan = result;
     applyScan(result);
     if (result.quality.issues.length) {
@@ -381,8 +378,6 @@ async function handleFile(file) {
   } catch (err) {
     setStatus("msg", err.message || "We could not read that photo. Try another one.", "error");
     logError(err.message, { code: err.code });
-  } finally {
-    URL.revokeObjectURL(url);
   }
 }
 
