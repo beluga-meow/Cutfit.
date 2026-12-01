@@ -34,16 +34,19 @@
       "id": "3c6969729d5a40a6889fea0738b73922"
     }
   ],
-  "r2_buckets": [
-    {
-      "binding": "RESULTS",
-      "bucket_name": "cutfit-results"
-    }
-  ],
-  "triggers": {
-    // Deletes expired previews from R2 every 15 minutes.
-    "crons": ["*/15 * * * *"]
-  },
+  // R2 is not enabled on this account (deploy fails with error 10042).
+  // Commented out to restore service. Restore this block and the cron below
+  // once R2 is activated in the dashboard.
+  // "r2_buckets": [
+  //   {
+  //     "binding": "RESULTS",
+  //     "bucket_name": "cutfit-results"
+  //   }
+  // ],
+  // "triggers": {
+  //   // Deletes expired previews from R2 every 15 minutes.
+  //   "crons": ["*/15 * * * *"]
+  // },
   // Branch previews do not inherit the settings above, so they are declared
   // here. CREDITS points at the separate preview KV namespace, never the
   // production one. R2 is deliberately absent: preview generations use the
