@@ -949,10 +949,22 @@ async function openViewer() {
   if (viewerApi || viewerLoading) return;
   const canvas = $("stcv");
   if (!canvas) return;
+  const shell = $("viewerShell");
+  const empty = $("viewerEmpty");
+  // No mesh yet: show the empty state instead of leaving the dark canvas in
+  // place, which reads as a broken black rectangle.
+  const showEmpty = (message) => {
+    if (empty) empty.hidden = false;
+    if (shell) shell.hidden = true;
+    setStatus("stmsg", message, "warn");
+  };
   if (!state.scan) {
-    setStatus("stmsg", t("viewer.noPhoto"), "warn");
+    showEmpty(t("viewer.noPhoto"));
     return;
   }
+  // The canvas must be laid out before the renderer measures it.
+  if (empty) empty.hidden = true;
+  if (shell) shell.hidden = false;
   viewerLoading = true;
   setStatus("stmsg", t("viewer.loading"), "info");
   try {
@@ -961,6 +973,10 @@ async function openViewer() {
     const style = manifest.styles.find((s) => s.builtin) || manifest.styles[0] || null;
     const created = await mod.createViewer({ canvas, scan: state.scan, hairStyle: style, onStatus: (m) => setStatus("stmsg", m, "info") });
     if (!created.ok) {
+      if (created.reason === "no-photo") {
+        showEmpty(t("viewer.noPhoto"));
+        return;
+      }
       setStatus("stmsg", created.reason === "weak" ? t("viewer.weak") : t("viewer.noWebGL"), "warn");
       $("viewerFallback").hidden = false;
       return;

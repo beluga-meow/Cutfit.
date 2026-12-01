@@ -393,7 +393,12 @@
 <section id="p-view3d" hidden>
   <h1 data-i18n="viewer.h1">3D head simulator</h1>
   <p class="lead" data-i18n="viewer.lead">Lazy-loaded Three.js viewer built from your face mesh.</p>
-  <div class="viewer-shell">
+  <div class="viewer-empty" id="viewerEmpty" hidden>
+    <strong data-i18n="viewer.emptyTitle">No 3D head yet</strong>
+    <p class="fine mute" data-i18n="viewer.emptyBody">Add a photo in Scan and this viewer builds a head from your own face mesh.</p>
+    <button class="btn" type="button" data-go="scan" data-i18n="viewer.emptyCta">Go to Scan</button>
+  </div>
+  <div class="viewer-shell" id="viewerShell">
     <canvas id="stcv" aria-label="3D head built from your photo"></canvas>
     <div class="viewer-bar" role="group" aria-label="Camera presets">
       <button class="chip" data-view="front" type="button">Front</button>
