@@ -951,11 +951,15 @@ async function openViewer() {
   if (!canvas) return;
   const shell = $("viewerShell");
   const empty = $("viewerEmpty");
+  // The length/fade/lighting/colour/style controls only act on a live viewer,
+  // so they stay hidden until one exists (the camera chips live in the shell).
+  const controls = $("viewerControls");
   // No mesh yet: show the empty state instead of leaving the dark canvas in
   // place, which reads as a broken black rectangle.
   const showEmpty = (message) => {
     if (empty) empty.hidden = false;
     if (shell) shell.hidden = true;
+    if (controls) controls.hidden = true;
     setStatus("stmsg", message, "warn");
   };
   if (!state.scan) {
@@ -982,6 +986,7 @@ async function openViewer() {
       return;
     }
     viewerApi = created.api;
+    if (controls) controls.hidden = false;
     const notice = $("hairNotice");
     if (notice) {
       notice.hidden = false;
