@@ -350,7 +350,7 @@ async function captureFrame() {
 
 async function handleFile(file) {
   if (!file) return;
-  if (!file.type.startsWith("image/")) {
+  if (!file.type.startsWith("image/") && !/\.(jpe?g|png|webp)$/i.test(file.name || "")) {
     setStatus("msg", "Please choose an image file.", "warn");
     return;
   }
@@ -363,16 +363,13 @@ async function handleFile(file) {
     setStatus("msg", t("scan.consentRequired"), "warn");
     return;
   }
-  const url = URL.createObjectURL(file);
   try {
-    const img = await new Promise((resolve, reject) => {
-      const i = new Image();
-      i.onload = () => resolve(i);
-      i.onerror = () => reject(new Error("That file didn’t open. Try a JPG or PNG photo."));
-      i.src = url;
-    });
+    // One reader for every photo: it names the real cause (HEIC, not a photo,
+    // undecodable) instead of blaming the format, and it downscales to 1600px
+    // so the JPEG handed to /api/try-on stays under the body cap.
+    const photo = await Scan.readPhoto(file);
     setStatus("msg", "Analyzing your photo…", "info");
-    const result = await Scan.analyzeImage(img);
+    const result = await Scan.analyzeImage(photo);
     if ($("sideUpload")?.checked) state.sideScan = result;
     applyScan(result);
     if (result.quality.issues.length) {
@@ -381,8 +378,6 @@ async function handleFile(file) {
   } catch (err) {
     setStatus("msg", err.message || "We could not read that photo. Try another one.", "error");
     logError(err.message, { code: err.code });
-  } finally {
-    URL.revokeObjectURL(url);
   }
 }
 
@@ -954,10 +949,26 @@ async function openViewer() {
   if (viewerApi || viewerLoading) return;
   const canvas = $("stcv");
   if (!canvas) return;
+  const shell = $("viewerShell");
+  const empty = $("viewerEmpty");
+  // The length/fade/lighting/colour/style controls only act on a live viewer,
+  // so they stay hidden until one exists (the camera chips live in the shell).
+  const controls = $("viewerControls");
+  // No mesh yet: show the empty state instead of leaving the dark canvas in
+  // place, which reads as a broken black rectangle.
+  const showEmpty = (message) => {
+    if (empty) empty.hidden = false;
+    if (shell) shell.hidden = true;
+    if (controls) controls.hidden = true;
+    setStatus("stmsg", message, "warn");
+  };
   if (!state.scan) {
-    setStatus("stmsg", t("viewer.noPhoto"), "warn");
+    showEmpty(t("viewer.noPhoto"));
     return;
   }
+  // The canvas must be laid out before the renderer measures it.
+  if (empty) empty.hidden = true;
+  if (shell) shell.hidden = false;
   viewerLoading = true;
   setStatus("stmsg", t("viewer.loading"), "info");
   try {
@@ -966,11 +977,16 @@ async function openViewer() {
     const style = manifest.styles.find((s) => s.builtin) || manifest.styles[0] || null;
     const created = await mod.createViewer({ canvas, scan: state.scan, hairStyle: style, onStatus: (m) => setStatus("stmsg", m, "info") });
     if (!created.ok) {
+      if (created.reason === "no-photo") {
+        showEmpty(t("viewer.noPhoto"));
+        return;
+      }
       setStatus("stmsg", created.reason === "weak" ? t("viewer.weak") : t("viewer.noWebGL"), "warn");
       $("viewerFallback").hidden = false;
       return;
     }
     viewerApi = created.api;
+    if (controls) controls.hidden = false;
     const notice = $("hairNotice");
     if (notice) {
       notice.hidden = false;

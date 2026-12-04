@@ -5,7 +5,19 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "cutfit-ai-api",
   "main": "index.js",
-  "compatibility_date": "2026-11-21",
+  // Keep the workers.dev preview URLs enabled. The account-level previews flag
+  // is off, and a version has to stay reachable by URL to be tested at all;
+  // production traffic is unaffected and nothing is published by this setting.
+  //
+  // A Version URL is NOT an isolated preview: it serves one uploaded version
+  // together with that version's PRODUCTION resources, so it uses the CREDITS
+  // namespace, the RESULTS bucket and every production var and secret declared
+  // below. Nothing about it is sandboxed, and a session driven through it spends
+  // real credits and writes real R2 objects. Real isolation comes from the
+  // `previews` block further down, used through `npx wrangler preview`, which
+  // binds the separate preview KV namespace and skips R2 entirely.
+  "preview_urls": true,
+  "compatibility_date": "2026-11-24",
   "observability": {
     // Workers Logs: client errors and analytics events are written with
     // console.log, so they show up here without a third-party SDK.
@@ -22,15 +34,36 @@
       "id": "3c6969729d5a40a6889fea0738b73922"
     }
   ],
-  "r2_buckets": [
-    {
-      "binding": "RESULTS",
-      "bucket_name": "cutfit-results"
-    }
-  ],
-  "triggers": {
-    // Deletes expired previews from R2 every 15 minutes.
-    "crons": ["*/15 * * * *"]
+  // R2 is not enabled on this account (deploy fails with error 10042).
+  // Commented out to restore service. Restore this block and the cron below
+  // once R2 is activated in the dashboard.
+  // "r2_buckets": [
+  //   {
+  //     "binding": "RESULTS",
+  //     "bucket_name": "cutfit-results"
+  //   }
+  // ],
+  // "triggers": {
+  //   // Deletes expired previews from R2 every 15 minutes.
+  //   "crons": ["*/15 * * * *"]
+  // },
+  // Branch previews do not inherit the settings above, so they are declared
+  // here. CREDITS points at the separate preview KV namespace, never the
+  // production one. R2 is deliberately absent: preview generations use the
+  // documented fal-URL fallback instead of writing into cutfit-results.
+  "previews": {
+    "vars": {
+      "ALLOWED_ORIGIN": "https://beluga-meow.github.io",
+      // A sandbox must not be able to burn a full production day of capacity.
+      "DAILY_CAP": "20",
+      "RESULT_TTL_SECONDS": "900"
+    },
+    "kv_namespaces": [
+      {
+        "binding": "CREDITS",
+        "id": "d5ead4194c0d44e6beba0ab2ec8f4771"
+      }
+    ]
   },
   "placement": {
     "mode": "smart"

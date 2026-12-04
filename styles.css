@@ -346,6 +346,10 @@ input,select{background:#fff!important;color:#171717!important;border-color:#ded
 /* 3D viewer */
 .viewer-shell{border:1px solid #e6e6e3;border-radius:20px;overflow:hidden;background:#141414;margin:14px 0}
 #stcv{display:block;width:100%;height:min(58vh,440px);touch-action:none;background:#141414;border-radius:0}
+.viewer-empty{border:1px dashed #d9d9d5;border-radius:20px;background:#fafaf9;padding:22px;margin:14px 0;text-align:center}
+.viewer-empty[hidden]{display:none}
+.viewer-empty strong{display:block;font-size:1.02rem;margin-bottom:6px}
+.viewer-empty p{margin:0 0 12px}
 .viewer-bar{display:flex;gap:6px;padding:8px;background:#191919;border-top:1px solid #2b2b2b;flex-wrap:wrap}
 .viewer-bar .chip{background:#222!important;color:#f2f2f2!important;border-color:#3a3a3a!important;font-size:.76rem}
 .viewer-controls{display:grid;gap:8px;margin:12px 0;padding:14px;border:1px solid #e6e6e3;border-radius:16px;background:#fafaf9}
