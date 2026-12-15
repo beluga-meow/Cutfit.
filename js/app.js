@@ -981,6 +981,9 @@ async function openViewer() {
         showEmpty(t("viewer.noPhoto"));
         return;
       }
+      // Too weak or no WebGL: hide the dark canvas too, and keep the message.
+      if (shell) shell.hidden = true;
+      if (controls) controls.hidden = true;
       setStatus("stmsg", created.reason === "weak" ? t("viewer.weak") : t("viewer.noWebGL"), "warn");
       $("viewerFallback").hidden = false;
       return;
@@ -1007,6 +1010,8 @@ async function openViewer() {
     setStatus("stmsg", "Drag to rotate. Presets, length, fade, colour and lighting are below.", "info");
     track("viewer_open", { styles: manifest.styles.length });
   } catch (err) {
+    if (shell) shell.hidden = true;
+    if (controls) controls.hidden = true;
     setStatus("stmsg", err.message || "The 3D viewer could not start on this device.", "error");
     $("viewerFallback").hidden = false;
     logError(err.message, { where: "viewer3d" });
