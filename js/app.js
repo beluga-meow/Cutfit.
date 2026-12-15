@@ -949,6 +949,8 @@ async function openViewer() {
   if (!flag("viewer3d")) {
     if (shell) shell.hidden = true;
     if (controls) controls.hidden = true;
+    const msg = $("stmsg");
+    if (msg) msg.hidden = true;
     const off = $("viewerOff");
     if (off) off.hidden = false;
     return;
