@@ -28,9 +28,10 @@ export function viewerSupported() {
 }
 
 /**
- * Alpha mask for the face patch, drawn from the MediaPipe face-oval edges.
- * It is mapped in photo UV space so the patch has an organic edge instead of a
- * visible rectangle.
+ * Soft alpha mask for the face patch, drawn from the MediaPipe face-oval edges.
+ * The alpha fades to zero inside the oval, so the photo blends into the skull
+ * tone over a soft band and never pulls photo background onto the head. It is
+ * mapped in photo UV space so the patch has an organic edge.
  */
 function ovalAlphaTexture(landmarks, oval, box, T) {
   const S = 512;
@@ -40,22 +41,44 @@ function ovalAlphaTexture(landmarks, oval, box, T) {
   const ctx = c.getContext("2d");
   ctx.fillStyle = "#000";
   ctx.fillRect(0, 0, S, S);
-  ctx.fillStyle = "#fff";
-  ctx.beginPath();
   const pts = (oval || []).map((cn) => landmarks[cn.start]).filter(Boolean);
-  if (pts.length > 8) {
-    pts.forEach((p, i) => (i ? ctx.lineTo(p.x * S, p.y * S) : ctx.moveTo(p.x * S, p.y * S)));
-    ctx.closePath();
-  } else {
-    ctx.ellipse(
-      ((box.left + box.right) / 2) * S,
-      ((box.top + box.bottom) / 2) * S,
-      ((box.right - box.left) / 2) * S * 1.15,
-      ((box.bottom - box.top) / 2) * S * 1.12,
-      0, 0, Math.PI * 2
-    );
-  }
+  const usePoly = pts.length > 8;
+  const cx = usePoly
+    ? pts.reduce((s, p) => s + p.x * S, 0) / pts.length
+    : ((box.left + box.right) / 2) * S;
+  const cy = usePoly
+    ? pts.reduce((s, p) => s + p.y * S, 0) / pts.length
+    : ((box.top + box.bottom) / 2) * S;
+  // Clip to the original oval, then fill a smaller blurred oval inside it.
+  // Alpha is solid in the centre and reaches zero before the oval edge.
+  const traceOval = (scale) => {
+    ctx.beginPath();
+    if (usePoly) {
+      pts.forEach((p, i) => {
+        const x = cx + (p.x * S - cx) * scale;
+        const y = cy + (p.y * S - cy) * scale;
+        if (i) ctx.lineTo(x, y);
+        else ctx.moveTo(x, y);
+      });
+      ctx.closePath();
+    } else {
+      ctx.ellipse(
+        cx,
+        cy,
+        ((box.right - box.left) / 2) * S * 1.15 * scale,
+        ((box.bottom - box.top) / 2) * S * 1.12 * scale,
+        0, 0, Math.PI * 2
+      );
+    }
+  };
+  ctx.save();
+  traceOval(1);
+  ctx.clip();
+  ctx.filter = "blur(10px)";
+  ctx.fillStyle = "#fff";
+  traceOval(0.84);
   ctx.fill();
+  ctx.restore();
   const tex = new T.CanvasTexture(c);
   tex.colorSpace = T.NoColorSpace;
   return tex;
@@ -89,13 +112,26 @@ async function loadThree() {
 
 // ------------------------------------------------------------------ helpers
 
-function averageSkin(canvas, landmarks) {
+function averageSkin(canvas, landmarks, oval) {
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
-  const points = [234, 454, 50, 280, 120, 350];
+  const points = [234, 454, 50, 280, 120, 350].map((id) => landmarks[id]).filter(Boolean);
+  // Also sample just inside the oval edge, so the skull tone matches the photo
+  // at the seam and the feathered edge fades into a similar colour.
+  const ring = (oval || []).map((cn) => landmarks[cn.start]).filter(Boolean);
+  if (ring.length > 8) {
+    const cx = ring.reduce((s, p) => s + p.x, 0) / ring.length;
+    const cy = ring.reduce((s, p) => s + p.y, 0) / ring.length;
+    const ys = ring.map((p) => p.y);
+    const minY = Math.min(...ys);
+    const maxY = Math.max(...ys);
+    for (const p of ring) {
+      // Skip the forehead: hair often shades it, and the side seam sits lower.
+      if (p.y < minY + (maxY - minY) * 0.3) continue;
+      points.push({ x: p.x + (cx - p.x) * 0.16, y: p.y + (cy - p.y) * 0.16 });
+    }
+  }
   let r = 0, g = 0, b = 0, n = 0;
-  for (const id of points) {
-    const p = landmarks[id];
-    if (!p) continue;
+  for (const p of points) {
     const d = ctx.getImageData(
       Math.max(0, Math.min(canvas.width - 4, Math.round(p.x * canvas.width) - 3)),
       Math.max(0, Math.min(canvas.height - 4, Math.round(p.y * canvas.height) - 3)),
@@ -443,8 +479,8 @@ export async function createViewer({ canvas, scan, hairStyle = null, onStatus = 
   }
 
   // Head -------------------------------------------------------------------
-  const skin = averageSkin(scan.canvas, scan.landmarks);
-  const skinMat = new T.MeshStandardMaterial({ color: skin, roughness: 0.72, metalness: 0.02 });
+  const skin = averageSkin(scan.canvas, scan.landmarks, oval);
+  const skinMat = new T.MeshStandardMaterial({ color: skin, roughness: 0.78, metalness: 0.02 });
 
   const head = new T.Group();
   scene.add(head);
@@ -498,7 +534,7 @@ export async function createViewer({ canvas, scan, hairStyle = null, onStatus = 
         const dy = (wy - nose.y) / (0.3 * ry);
         bump = 0.16 * ry * Math.exp(-(dx * dx + dy * dy));
       }
-      const relief = (0.018 + bump) * (1 - edge) + 0.004;
+      const relief = (0.018 + bump) * (1 - edge) + 0.002;
       pos.setZ(i, skullZ(wx, wy) + relief);
     }
     faceGeo.computeVertexNormals();
@@ -509,11 +545,12 @@ export async function createViewer({ canvas, scan, hairStyle = null, onStatus = 
 
     const faceMat = new T.MeshStandardMaterial({
       map: tex,
-      roughness: 0.8,
+      roughness: 0.78,
       metalness: 0.02,
       alphaMap: ovalAlphaTexture(scan.landmarks, oval, box, T),
       transparent: true,
-      alphaTest: 0.35,
+      alphaTest: 0.02,
+      depthWrite: false,
       side: T.FrontSide
     });
 
