@@ -997,14 +997,15 @@ async function openViewer() {
     const notice = $("hairNotice");
     if (notice) {
       notice.hidden = false;
-      notice.textContent = created.api.info?.loaded
-        ? `Hair asset: ${created.api.info.name || ""} (${created.api.info.license || "license not recorded"})`
-        : t("viewer.hairMissing");
+      const info = created.api.info;
+      notice.textContent = info?.loaded
+        ? `Hair asset: ${info.name || ""} (${info.license || "license not recorded"})`
+        : t("viewer.hairExample");
     }
     const select = $("hairStyle");
     if (select) {
       select.innerHTML = manifest.styles
-        .map((s, i) => `<option value="${i}">${esc(s.name || s.id)}${s.file ? "" : " (example cards)"}</option>`)
+        .map((s, i) => `<option value="${i}">${esc(s.name || s.id)}${s.file || /example/i.test(s.name || "") ? "" : " (example cards)"}</option>`)
         .join("");
       select.onchange = () => {
         const s = manifest.styles[Number(select.value)];

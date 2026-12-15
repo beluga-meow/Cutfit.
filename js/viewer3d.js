@@ -229,6 +229,15 @@ export async function createViewer({ canvas, scan, hairStyle = null, onStatus = 
   controls.minDistance = 2.2;
   controls.maxDistance = 7;
   controls.target.set(0, 0.05, 0);
+  // The loop only renders on demand, so a drag must mark the frame dirty.
+  controls.addEventListener("change", () => renderOnce());
+
+  // Render scheduling. Declared before applyLight/resize can call renderOnce().
+  let raf = 0;
+  let needsRender = true;
+  function renderOnce() {
+    needsRender = true;
+  }
 
   // Lighting presets -------------------------------------------------------
   const hemi = new T.HemisphereLight(0xffffff, 0x333333, 1.1);
@@ -267,9 +276,11 @@ export async function createViewer({ canvas, scan, hairStyle = null, onStatus = 
 
   // Base skull: fills the back and sides behind the face mesh.
   const skullGeo = new T.SphereGeometry(1, 64, 48);
-  skullGeo.scale(0.98, 1.12, 1.02);
+  // Depth is kept shallow and pushed back so the photo face patch (z ~0.2-0.6)
+  // sits in front of the skull instead of inside it.
+  skullGeo.scale(0.98, 1.12, 0.6);
   const skull = new T.Mesh(skullGeo, skinMat);
-  skull.position.set(0, 0.02, -0.22);
+  skull.position.set(0, 0.02, -0.4);
   skull.castShadow = true;
   skull.receiveShadow = true;
   head.add(skull);
@@ -362,6 +373,9 @@ export async function createViewer({ canvas, scan, hairStyle = null, onStatus = 
 
   // Hair -------------------------------------------------------------------
   const hairGroup = new T.Group();
+  // Match the hair cap to the skull ellipsoid so cards do not float in front.
+  hairGroup.position.z = -0.4;
+  hairGroup.scale.z = 0.6;
   head.add(hairGroup);
   let hairInfo = { loaded: false };
 
@@ -431,11 +445,6 @@ export async function createViewer({ canvas, scan, hairStyle = null, onStatus = 
     renderOnce();
   }
 
-  let raf = 0;
-  let needsRender = true;
-  function renderOnce() {
-    needsRender = true;
-  }
   function loop() {
     raf = requestAnimationFrame(loop);
     controls.update();
@@ -455,15 +464,21 @@ export async function createViewer({ canvas, scan, hairStyle = null, onStatus = 
     info: hairInfo,
     async setHair(style) {
       if (style?.defaults?.color) state.color = style.defaults.color;
-      return applyHair(style);
+      const info = await applyHair(style);
+      renderOnce();
+      return info;
     },
-    setLength(value) {
+    async setLength(value) {
       state.length = Math.max(0, Math.min(1, value));
-      return applyHair(hairStyle || { builtin: true, defaults: { color: state.color } });
+      const info = await applyHair(hairStyle || { builtin: true, defaults: { color: state.color } });
+      renderOnce();
+      return info;
     },
-    setFade(value) {
+    async setFade(value) {
       state.fade = Math.max(0, Math.min(1, value));
-      return applyHair(hairStyle || { builtin: true, defaults: { color: state.color } });
+      const info = await applyHair(hairStyle || { builtin: true, defaults: { color: state.color } });
+      renderOnce();
+      return info;
     },
     setColor(value) {
       state.color = value;
