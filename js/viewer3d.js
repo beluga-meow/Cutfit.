@@ -107,11 +107,6 @@ function averageSkin(canvas, landmarks) {
   return (Math.round(r / n) << 16) | (Math.round(g / n) << 8) | Math.round(b / n);
 }
 
-// Scalp ellipsoid in hairGroup local space (the group carries the skull's
-// z offset and depth scale, so this matches the base skull).
-const HAIR_R = [0.98, 1.12, 1.0];
-const HAIR_TOP_Y = 0.02;
-
 function hairlinePhi(theta, fade) {
   // Front hairline sits on the forehead with a rounded temple drop, sides are
   // trimmed above the ears (higher when the fade is short), and the back
@@ -179,14 +174,15 @@ function hairCapTexture() {
   c.width = 512;
   c.height = 512;
   const ctx = c.getContext("2d");
-  ctx.fillStyle = "#8f8f8f";
+  ctx.fillStyle = "#d2d2d2";
   ctx.fillRect(0, 0, c.width, c.height);
   // Streaky greyscale grain: the material colour tints it to hair colour.
+  // Keep it light so the cap tone matches the strand cards.
   for (let i = 0; i < 2600; i += 1) {
     const x = Math.random() * c.width;
     const y0 = Math.random() * c.height;
     const h = 40 + Math.random() * 110;
-    const shade = 125 + Math.floor(Math.random() * 115);
+    const shade = 160 + Math.floor(Math.random() * 95);
     const drift = (Math.random() - 0.5) * 8;
     ctx.strokeStyle = `rgba(${shade},${shade},${shade},${0.25 + Math.random() * 0.45})`;
     ctx.lineWidth = 0.6 + Math.random() * 1.4;
@@ -204,44 +200,46 @@ function hairCapTexture() {
 }
 
 /** Shaped scalp cap with hairline, so the top is solid hair and not see-through. */
-function buildHairCap({ color, length = 0.5, fade = 0.5 }) {
-  const segU = 96;
-  const segV = 26;
-  const pos = [];
-  const uv = [];
-  const idx = [];
-  for (let v = 0; v <= segV; v += 1) {
-    const t = v / segV;
-    for (let u = 0; u <= segU; u += 1) {
-      const theta = (u / segU) * Math.PI * 2;
-      const phi = t * hairlinePhi(theta, fade);
-      // Extra volume on top; the edge meets the skull at the hairline.
-      const bulge = 1.012 + 0.075 * (1 - t) * (1 - t) + length * 0.025 * (1 - t);
-      const dx = Math.sin(phi) * Math.sin(theta);
-      const dy = Math.cos(phi);
-      const dz = Math.sin(phi) * Math.cos(theta);
-      pos.push(dx * HAIR_R[0] * bulge, dy * HAIR_R[1] * bulge + HAIR_TOP_Y, dz * HAIR_R[2] * bulge);
-      uv.push(u / segU, 1 - t);
-    }
+function buildHairCap({ color, length = 0.5, fade = 0.5, rig }) {
+  const R = [rig.rx, rig.ry, rig.rz];
+  const basePhi = 1.85;
+  // Start from a sphere segment: its pole fan and UV seam are already clean.
+  // Then reshape every vertex so the lower edge follows the hairline.
+  const geo = new THREE.SphereGeometry(1, 96, 28, 0, Math.PI * 2, 0, basePhi);
+  const pos = geo.attributes.position;
+  const norm = new Float32Array(pos.count * 3);
+  for (let i = 0; i < pos.count; i += 1) {
+    const ox = pos.getX(i);
+    const oy = pos.getY(i);
+    const oz = pos.getZ(i);
+    const phi0 = Math.acos(Math.max(-1, Math.min(1, oy)));
+    const t = Math.min(1, phi0 / basePhi);
+    const theta = Math.atan2(ox, oz);
+    const phi = t * hairlinePhi(theta, fade);
+    // Extra volume on top; the edge meets the skull at the hairline.
+    const bulge = 1.012 + 0.075 * (1 - t) * (1 - t) + length * 0.025 * (1 - t);
+    const dx = Math.sin(phi) * Math.sin(theta);
+    const dy = Math.cos(phi);
+    const dz = Math.sin(phi) * Math.cos(theta);
+    const x = dx * R[0] * bulge;
+    const y = dy * R[1] * bulge;
+    const z = dz * R[2] * bulge;
+    pos.setXYZ(i, x, y + rig.cy, z);
+    // Analytic ellipsoid normal: stable at the crown pole.
+    const nx = x / (R[0] * R[0]);
+    const ny = y / (R[1] * R[1]);
+    const nz = z / (R[2] * R[2]);
+    const nl = Math.hypot(nx, ny, nz) || 1;
+    norm[i * 3] = nx / nl;
+    norm[i * 3 + 1] = ny / nl;
+    norm[i * 3 + 2] = nz / nl;
   }
-  for (let v = 0; v < segV; v += 1) {
-    for (let u = 0; u < segU; u += 1) {
-      const a = v * (segU + 1) + u;
-      const b = a + segU + 1;
-      idx.push(a, b, a + 1, b, b + 1, a + 1);
-    }
-  }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
-  geo.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
-  geo.setIndex(idx);
-  geo.computeVertexNormals();
-  const capMap = hairCapTexture();
+  geo.setAttribute("normal", new THREE.BufferAttribute(norm, 3));
+  geo.computeBoundingSphere();
   const mat = new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color(color),
-    map: capMap,
-    bumpMap: capMap,
-    bumpScale: 0.06,
+    // Lift the base tone so the cap matches the layered strand cards.
+    color: new THREE.Color(color).multiplyScalar(1.75),
+    map: hairCapTexture(),
     roughness: 0.82,
     metalness: 0,
     sheen: 0.22,
@@ -256,7 +254,8 @@ function buildHairCap({ color, length = 0.5, fade = 0.5 }) {
 }
 
 /** Dense layered strand cards over the cap for texture and silhouette. */
-function buildCards({ color, length = 0.5, fade = 0.5 }) {
+function buildCards({ color, length = 0.5, fade = 0.5, rig }) {
+  const R = [rig.rx, rig.ry, rig.rz];
   const group = new THREE.Group();
   const map = hairCardTexture();
   const mat = new THREE.MeshPhysicalMaterial({
@@ -289,11 +288,15 @@ function buildCards({ color, length = 0.5, fade = 0.5 }) {
 
   const smooth = (u) => u * u * (3 - 2 * u);
   for (let ring = 0; ring < rings; ring += 1) {
-    const ringT = (ring + 0.5) / rings;
+    // Ring 0 is a small crown whorl that hides the bare cap pole; the rest
+    // step out to the hairline.
+    const isCrown = ring === 0;
+    const ringT = isCrown ? 0.035 : 0.085 + ((ring - 1) / (rings - 2)) * 0.895;
+    const count = isCrown ? 8 : perRing;
     // Keep the crown tidy: short cards on top, full length from mid-scalp on.
-    const crown = 0.4 + 0.6 * smooth(Math.min(1, ringT / 0.4));
-    for (let i = 0; i < perRing; i += 1) {
-      const theta = (i / perRing) * Math.PI * 2 + (ring % 2 ? Math.PI / perRing : 0);
+    const crown = 0.4 + 0.6 * smooth(Math.min(1, (ringT - 0.085) / 0.35));
+    for (let i = 0; i < count; i += 1) {
+      const theta = (i / count) * Math.PI * 2 + (ring % 2 ? Math.PI / count : 0);
       const phi = ringT * (hairlinePhi(theta, fade) - 0.05);
       // Sit just above the cap so the cards add texture, not a halo.
       const bulge = 1.014 + 0.072 * (1 - ringT) * (1 - ringT) + length * 0.02 * (1 - ringT);
@@ -301,11 +304,11 @@ function buildCards({ color, length = 0.5, fade = 0.5 }) {
       const dy = Math.cos(phi);
       const dz = Math.sin(phi) * Math.cos(theta);
 
-      normal.set(dx / HAIR_R[0], dy / HAIR_R[1], dz / HAIR_R[2]).normalize();
+      normal.set(dx / R[0], dy / R[1], dz / R[2]).normalize();
       down
-        .set(Math.cos(phi) * Math.sin(theta) * HAIR_R[0], -Math.sin(phi) * HAIR_R[1], Math.cos(phi) * Math.cos(theta) * HAIR_R[2])
+        .set(Math.cos(phi) * Math.sin(theta) * R[0], -Math.sin(phi) * R[1], Math.cos(phi) * Math.cos(theta) * R[2])
         .normalize();
-      root.set(dx * HAIR_R[0] * bulge, dy * HAIR_R[1] * bulge + HAIR_TOP_Y, dz * HAIR_R[2] * bulge);
+      root.set(dx * R[0] * bulge, dy * R[1] * bulge + rig.cy, dz * R[2] * bulge);
 
       const isSide = Math.abs(dx) > 0.55;
       const len =
@@ -314,7 +317,7 @@ function buildCards({ color, length = 0.5, fade = 0.5 }) {
         lengthScale *
         (isSide ? sideTrim : 1) *
         (0.85 + Math.random() * 0.3);
-      const width = 0.17 + Math.random() * 0.07;
+      const width = (ringT < 0.06 ? 0.09 : ringT < 0.22 ? 0.13 : 0.17) + Math.random() * (ringT < 0.22 ? 0.05 : 0.07);
 
       // Card hangs along the scalp tangent, hugging the cap.
       dirCard.copy(down).addScaledVector(normal, 0.02).normalize();
@@ -349,6 +352,33 @@ export async function createViewer({ canvas, scan, hairStyle = null, onStatus = 
   onStatus(t("viewer.loading"));
   const T = await loadThree();
 
+  // Head rig derived from the face oval. The skull ellipsoid is sized to the
+  // detected face so the photo patch sits on its surface instead of floating
+  // in front of it.
+  const lm = scan.landmarks;
+  const box = scan.faceBox;
+  const { oval } = meshConnections();
+  const planeW = Math.max(0.4, (box.right - box.left) * 2.0) * 1.05;
+  const planeH = Math.max(0.5, (box.bottom - box.top) * 2.2) * 1.05;
+  const faceY = (0.5 - (box.top + box.bottom) / 2) * 2.2;
+  const boxCx = (box.left + box.right) / 2;
+  const boxCy = (box.top + box.bottom) / 2;
+  const toWorldX = (px) => (px - boxCx) * 2.0 * 1.05;
+  const toWorldY = (py) => faceY + (boxCy - py) * 2.2 * 1.05;
+  const ovalPts = (oval || []).map((cn) => lm[cn.start]).filter(Boolean);
+  const ovalXs = ovalPts.map((p) => toWorldX(p.x));
+  const ovalYs = ovalPts.map((p) => toWorldY(p.y));
+  const ovalCx = ovalXs.length ? (Math.min(...ovalXs) + Math.max(...ovalXs)) / 2 : 0;
+  const ovalCy = ovalYs.length ? (Math.min(...ovalYs) + Math.max(...ovalYs)) / 2 : faceY;
+  const rx = ovalXs.length ? Math.max(0.2, (Math.max(...ovalXs) - Math.min(...ovalXs)) / 2) : planeW * 0.4;
+  const ry = ovalYs.length ? Math.max(0.25, (Math.max(...ovalYs) - Math.min(...ovalYs)) / 2) : planeH * 0.4;
+  const rX = rx * 1.16;
+  const rY = ry * 1.28;
+  const rZ = rx * 1.3;
+  const skullCY = ovalCy + ry * 0.16;
+  const rig = { rx: rX, ry: rY, rz: rZ, cy: skullCY };
+  const camDist = Math.max(3.4, 6.3 * rY);
+
   const renderer = new T.WebGLRenderer({
     canvas,
     antialias: true,
@@ -366,14 +396,14 @@ export async function createViewer({ canvas, scan, hairStyle = null, onStatus = 
   scene.background = new T.Color(0x111111);
 
   const camera = new T.PerspectiveCamera(32, 1, 0.1, 100);
-  camera.position.set(0, 0.15, 4.4);
+  camera.position.set(0, skullCY + 0.05, camDist);
 
   const controls = new OrbitControls(camera, canvas);
   controls.enableDamping = true;
   controls.dampingFactor = 0.08;
-  controls.minDistance = 2.2;
-  controls.maxDistance = 7;
-  controls.target.set(0, 0.05, 0);
+  controls.minDistance = camDist * 0.55;
+  controls.maxDistance = camDist * 1.7;
+  controls.target.set(0, skullCY - 0.12 * rY, 0);
   // The loop only renders on demand, so a drag must mark the frame dirty.
   controls.addEventListener("change", () => renderOnce());
 
@@ -419,62 +449,57 @@ export async function createViewer({ canvas, scan, hairStyle = null, onStatus = 
   const head = new T.Group();
   scene.add(head);
 
-  // Base skull: fills the back and sides behind the face mesh.
+  // Base skull: an ellipsoid fitted to the face oval, so the photo edge and the
+  // scalp meet along the same surface from every angle.
   const skullGeo = new T.SphereGeometry(1, 64, 48);
-  // Depth is kept shallow and pushed back so the photo face patch (z ~0.2-0.6)
-  // sits in front of the skull instead of inside it.
-  skullGeo.scale(0.98, 1.12, 0.6);
+  skullGeo.scale(rX, rY, rZ);
   const skull = new T.Mesh(skullGeo, skinMat);
-  skull.position.set(0, 0.02, -0.4);
+  skull.position.set(0, skullCY, 0);
   skull.castShadow = true;
   skull.receiveShadow = true;
   head.add(skull);
 
-  // Face surface: a curved, photo-textured patch shaped by the MediaPipe mesh.
-  // We use the mesh landmarks for the surface depth and the face-oval
-  // connections as an alpha mask, so the patch follows the real face instead
-  // of being a flat billboard.
-  const { oval } = meshConnections();
+  // Face surface: a curved, photo-textured patch wrapped onto the front of the
+  // skull ellipsoid, with a small nose relief. The face-oval connections are an
+  // alpha mask, and the outer ring is blended onto the skull so no gap shows.
   if (scan.landmarks) {
-    const lm = scan.landmarks;
-    const box = scan.faceBox;
-    const w = Math.max(0.4, (box.right - box.left) * 2.0);
-    const h = Math.max(0.5, (box.bottom - box.top) * 2.2);
-    const faceGeo = new T.PlaneGeometry(w * 1.05, h * 1.05, 48, 64);
+    const faceGeo = new T.PlaneGeometry(planeW, planeH, 48, 64);
     const pos = faceGeo.attributes.position;
     const uv = faceGeo.attributes.uv;
-
-    // Depth anchors taken from the mesh itself (nose, cheeks, forehead, chin).
-    const anchors = [
-      { p: lm[1], r: 0.22 },   // nose tip (most forward)
-      { p: lm[10], r: 0.5 },   // forehead
-      { p: lm[152], r: 0.5 },  // chin
-      { p: lm[234], r: 0.45 }, // left cheek
-      { p: lm[454], r: 0.45 }  // right cheek
-    ].filter((a) => a.p);
+    const nose = lm[1] ? { x: toWorldX(lm[1].x), y: toWorldY(lm[1].y) } : null;
+    const smooth = (u) => u * u * (3 - 2 * u);
+    const skullZ = (x, worldY) => {
+      const u = x / rX;
+      const v = (worldY - skullCY) / rY;
+      const inside = Math.max(0, 1 - u * u - v * v);
+      return rZ * Math.sqrt(inside);
+    };
 
     for (let i = 0; i < pos.count; i += 1) {
       const x = pos.getX(i);
       const y = pos.getY(i);
-      const u = x / (w * 1.05) + 0.5;
-      const v = 0.5 - y / (h * 1.05);
+      const u = x / planeW + 0.5;
+      const v = 0.5 - y / planeH;
       const px = box.left + u * (box.right - box.left);
       const py = box.top + v * (box.bottom - box.top);
-
-      let depth = 0, weight = 0;
-      for (const a of anchors) {
-        const d = Math.hypot(px - a.p.x, py - a.p.y);
-        const k = Math.exp(-(d * d) / (a.r * a.r));
-        depth += (a.p.z || 0) * k;
-        weight += k;
-      }
-      depth = weight ? depth / weight : 0;
-      // Gentle ellipsoid falloff so the cheeks wrap around the skull.
-      const nx = Math.min(1, Math.abs(x) / (w / 2));
-      const ny = Math.min(1, Math.abs(y) / (h / 2));
-      pos.setZ(i, 0.62 + depth * 2.2 - 0.34 * nx * nx - 0.1 * ny * ny);
-
       uv.setXY(i, px, 1 - py); // photo UV in image space
+
+      const wx = x;
+      const wy = faceY + y;
+      // 0 in the middle of the oval, 1 at its edge.
+      const uo = (wx - ovalCx) / rx;
+      const vo = (wy - ovalCy) / ry;
+      const r = Math.hypot(uo, vo);
+      const edge = smooth(Math.max(0, Math.min(1, (r - 0.76) / 0.24)));
+
+      let bump = 0;
+      if (nose) {
+        const dx = (wx - nose.x) / (0.26 * ry);
+        const dy = (wy - nose.y) / (0.3 * ry);
+        bump = 0.16 * ry * Math.exp(-(dx * dx + dy * dy));
+      }
+      const relief = (0.018 + bump) * (1 - edge) + 0.004;
+      pos.setZ(i, skullZ(wx, wy) + relief);
     }
     faceGeo.computeVertexNormals();
 
@@ -493,7 +518,7 @@ export async function createViewer({ canvas, scan, hairStyle = null, onStatus = 
     });
 
     const face = new T.Mesh(faceGeo, faceMat);
-    face.position.set(0, (0.5 - (box.top + box.bottom) / 2) * 2.2, 0);
+    face.position.set(0, faceY, 0);
     face.castShadow = true;
     face.receiveShadow = true;
     head.add(face);
@@ -510,17 +535,15 @@ export async function createViewer({ canvas, scan, hairStyle = null, onStatus = 
   sctx.fillRect(0, 0, 128, 128);
   const shadowTex = new T.CanvasTexture(shadowCanvas);
   const shadowPlane = new T.Mesh(
-    new T.PlaneGeometry(2.4, 1.6),
+    new T.PlaneGeometry(rX * 3.0, ry * 1.5),
     new T.MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false })
   );
-  shadowPlane.position.set(0, -1.75, 0.4);
+  shadowPlane.position.set(0, ovalCy - ry - ry * 0.35, 0.15);
   head.add(shadowPlane);
 
   // Hair -------------------------------------------------------------------
   const hairGroup = new T.Group();
-  // Match the hair cap to the skull ellipsoid so cards do not float in front.
-  hairGroup.position.z = -0.4;
-  hairGroup.scale.z = 0.6;
+  // The hair cap uses the same rig as the skull, so it sits on the scalp.
   head.add(hairGroup);
   let hairInfo = { loaded: false };
 
@@ -570,8 +593,8 @@ export async function createViewer({ canvas, scan, hairStyle = null, onStatus = 
         hairInfo = { loaded: false, error: style.file };
       }
     }
-    hairGroup.add(buildHairCap({ color, length, fade }));
-    hairGroup.add(buildCards({ color, length, fade }));
+    hairGroup.add(buildHairCap({ color, length, fade, rig }));
+    hairGroup.add(buildCards({ color, length, fade, rig }));
     hairInfo = { loaded: false, builtin: Boolean(style?.builtin), name: style?.name };
     return hairInfo;
   }
@@ -638,11 +661,12 @@ export async function createViewer({ canvas, scan, hairStyle = null, onStatus = 
       applyLight(name);
     },
     view(preset) {
+      const ty = skullCY - 0.12 * rY;
       const views = {
-        front: { pos: [0, 0.05, 4.3], target: [0, 0.05, 0] },
-        side: { pos: [4.0, 0.1, 0.35], target: [0, 0.05, 0] },
-        back: { pos: [0, 0.1, -4.3], target: [0, 0.05, 0] },
-        top: { pos: [0, 4.6, 0.9], target: [0, 0.3, 0] }
+        front: { pos: [0, ty + 0.05, camDist], target: [0, ty, 0] },
+        side: { pos: [camDist, ty + 0.1, camDist * 0.08], target: [0, ty, 0] },
+        back: { pos: [0, ty + 0.1, -camDist], target: [0, ty, 0] },
+        top: { pos: [0, ty + camDist * 1.07, camDist * 0.21], target: [0, ty + 0.08, 0] }
       };
       const v = views[preset] || views.front;
       camera.position.set(...v.pos);
