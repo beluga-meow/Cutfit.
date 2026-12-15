@@ -12,9 +12,10 @@ pipeline can be tested end to end.
 | `manifest.json` | the list of styles the viewer offers | CC0 (schema) |
 | *(no `.glb` yet)* | — | — |
 
-The built-in `"builtin": "cards"` example draws alpha hair cards at runtime. It
-is honest about being an approximation: cards, not strands, and no real
-hairline texture. It is there so you can verify the loader, the sliders, the
+The built-in `"builtin": "cards"` example draws a shaped scalp cap with a
+hairline, plus dense layered alpha strand cards, at runtime. It is honest about
+being an approximation: procedural hair, not a scanned wig, and no photographed
+hair texture. It is there so you can verify the loader, the sliders, the
 lighting and the screenshot export before buying or modelling assets.
 
 ## Adding a real style
@@ -70,6 +71,6 @@ lighting and the screenshot export before buying or modelling assets.
 3. Ambient occlusion baked per style (the viewer only has soft shadows plus a
    contact shadow).
 
-Until those exist, the 3D tab tells the user that the head is plain scalp and
-points them to the AI photo preview. That is deliberate: faking realistic hair
-with flat shapes would be worse than saying so.
+Until those exist, the 3D tab shows the built-in example hair and tells the
+user that it is an example, not a licensed hair asset. That is deliberate: the
+user always knows what they are looking at.

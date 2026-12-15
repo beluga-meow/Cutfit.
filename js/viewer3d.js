@@ -107,35 +107,155 @@ function averageSkin(canvas, landmarks) {
   return (Math.round(r / n) << 16) | (Math.round(g / n) << 8) | Math.round(b / n);
 }
 
+// Scalp ellipsoid in hairGroup local space (the group carries the skull's
+// z offset and depth scale, so this matches the base skull).
+const HAIR_R = [0.98, 1.12, 1.0];
+const HAIR_TOP_Y = 0.02;
+
+function hairlinePhi(theta, fade) {
+  // Front hairline sits on the forehead with a rounded temple drop, sides are
+  // trimmed above the ears (higher when the fade is short), and the back
+  // covers the occipital area. Small waves avoid a ruler-straight edge.
+  const wrapped = Math.atan2(Math.sin(theta), Math.cos(theta));
+  const a = Math.abs(wrapped);
+  const smooth = (u) => u * u * (3 - 2 * u);
+  const sidePhi = 1.24 + (1 - fade) * 0.42;
+  let phi;
+  if (a <= Math.PI / 2) {
+    const u = a / (Math.PI / 2);
+    if (u < 0.5) phi = 0.8 + (0.98 - 0.8) * smooth(u / 0.5);
+    else phi = 0.98 + (sidePhi - 0.98) * smooth((u - 0.5) / 0.5);
+  } else {
+    const u = (a - Math.PI / 2) / (Math.PI / 2);
+    phi = sidePhi + (1.78 - sidePhi) * smooth(u);
+  }
+  return phi + 0.02 * Math.sin(5 * wrapped) + 0.012 * Math.sin(11 * wrapped);
+}
+
 function hairCardTexture() {
   const c = document.createElement("canvas");
-  c.width = 64;
+  c.width = 128;
   c.height = 256;
   const ctx = c.getContext("2d");
   ctx.clearRect(0, 0, c.width, c.height);
-  // Many thin strands with soft alpha — a card, not a blob.
-  for (let i = 0; i < 90; i += 1) {
+  // Many strands with soft alpha — a card that reads as hair, not a thin line.
+  for (let i = 0; i < 190; i += 1) {
     const x = Math.random() * c.width;
-    const w = 0.5 + Math.random() * 1.6;
-    const bend = (Math.random() - 0.5) * 12;
-    const grad = ctx.createLinearGradient(0, 0, 0, c.height);
-    grad.addColorStop(0, "rgba(255,255,255,0.0)");
-    grad.addColorStop(0.12, `rgba(255,255,255,${0.55 + Math.random() * 0.4})`);
-    grad.addColorStop(0.85, `rgba(255,255,255,${0.5 + Math.random() * 0.4})`);
-    grad.addColorStop(1, "rgba(255,255,255,0)");
-    ctx.strokeStyle = grad;
-    ctx.lineWidth = w;
-    ctx.beginPath();
-    ctx.moveTo(x, 0);
-    ctx.quadraticCurveTo(x + bend, c.height * 0.5, x + bend * 1.6, c.height);
-    ctx.stroke();
+    const w = 0.7 + Math.random() * 1.8;
+    const bend = (Math.random() - 0.5) * 14;
+    const alpha = 0.5 + Math.random() * 0.5;
+    for (const dx of [0, -c.width, c.width]) {
+      ctx.strokeStyle = `rgba(255,255,255,${alpha})`;
+      ctx.lineWidth = w;
+      ctx.beginPath();
+      ctx.moveTo(x + dx, -2);
+      ctx.quadraticCurveTo(x + dx + bend, c.height * 0.5, x + dx + bend * 1.5, c.height + 2);
+      ctx.stroke();
+    }
   }
+  // Soft side edges so neighbouring cards blend, and softer tips.
+  ctx.globalCompositeOperation = "destination-in";
+  const side = ctx.createLinearGradient(0, 0, c.width, 0);
+  side.addColorStop(0, "rgba(0,0,0,0)");
+  side.addColorStop(0.16, "rgba(0,0,0,1)");
+  side.addColorStop(0.84, "rgba(0,0,0,1)");
+  side.addColorStop(1, "rgba(0,0,0,0)");
+  ctx.fillStyle = side;
+  ctx.fillRect(0, 0, c.width, c.height);
+  const tips = ctx.createLinearGradient(0, 0, 0, c.height);
+  tips.addColorStop(0, "rgba(0,0,0,1)");
+  tips.addColorStop(0.8, "rgba(0,0,0,0.92)");
+  tips.addColorStop(1, "rgba(0,0,0,0)");
+  ctx.fillStyle = tips;
+  ctx.fillRect(0, 0, c.width, c.height);
+  ctx.globalCompositeOperation = "source-over";
   const tex = new THREE.CanvasTexture(c);
   tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
   return tex;
 }
 
-/** Alpha hair cards distributed over a scalp cap. */
+function hairCapTexture() {
+  const c = document.createElement("canvas");
+  c.width = 512;
+  c.height = 512;
+  const ctx = c.getContext("2d");
+  ctx.fillStyle = "#8f8f8f";
+  ctx.fillRect(0, 0, c.width, c.height);
+  // Streaky greyscale grain: the material colour tints it to hair colour.
+  for (let i = 0; i < 2600; i += 1) {
+    const x = Math.random() * c.width;
+    const y0 = Math.random() * c.height;
+    const h = 40 + Math.random() * 110;
+    const shade = 125 + Math.floor(Math.random() * 115);
+    const drift = (Math.random() - 0.5) * 8;
+    ctx.strokeStyle = `rgba(${shade},${shade},${shade},${0.25 + Math.random() * 0.45})`;
+    ctx.lineWidth = 0.6 + Math.random() * 1.4;
+    for (const dx of [0, -c.width, c.width]) {
+      ctx.beginPath();
+      ctx.moveTo(x + dx, y0);
+      ctx.quadraticCurveTo(x + dx + drift, y0 + h / 2, x + dx + drift * 1.5, y0 + h);
+      ctx.stroke();
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  return tex;
+}
+
+/** Shaped scalp cap with hairline, so the top is solid hair and not see-through. */
+function buildHairCap({ color, length = 0.5, fade = 0.5 }) {
+  const segU = 96;
+  const segV = 26;
+  const pos = [];
+  const uv = [];
+  const idx = [];
+  for (let v = 0; v <= segV; v += 1) {
+    const t = v / segV;
+    for (let u = 0; u <= segU; u += 1) {
+      const theta = (u / segU) * Math.PI * 2;
+      const phi = t * hairlinePhi(theta, fade);
+      // Extra volume on top; the edge meets the skull at the hairline.
+      const bulge = 1.012 + 0.075 * (1 - t) * (1 - t) + length * 0.025 * (1 - t);
+      const dx = Math.sin(phi) * Math.sin(theta);
+      const dy = Math.cos(phi);
+      const dz = Math.sin(phi) * Math.cos(theta);
+      pos.push(dx * HAIR_R[0] * bulge, dy * HAIR_R[1] * bulge + HAIR_TOP_Y, dz * HAIR_R[2] * bulge);
+      uv.push(u / segU, 1 - t);
+    }
+  }
+  for (let v = 0; v < segV; v += 1) {
+    for (let u = 0; u < segU; u += 1) {
+      const a = v * (segU + 1) + u;
+      const b = a + segU + 1;
+      idx.push(a, b, a + 1, b, b + 1, a + 1);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  const capMap = hairCapTexture();
+  const mat = new THREE.MeshPhysicalMaterial({
+    color: new THREE.Color(color),
+    map: capMap,
+    bumpMap: capMap,
+    bumpScale: 0.06,
+    roughness: 0.82,
+    metalness: 0,
+    sheen: 0.22,
+    sheenRoughness: 0.7,
+    sheenColor: new THREE.Color(color).offsetHSL(0, 0, 0.2),
+    side: THREE.DoubleSide
+  });
+  const cap = new THREE.Mesh(geo, mat);
+  cap.castShadow = true;
+  cap.receiveShadow = true;
+  return cap;
+}
+
+/** Dense layered strand cards over the cap for texture and silhouette. */
 function buildCards({ color, length = 0.5, fade = 0.5 }) {
   const group = new THREE.Group();
   const map = hairCardTexture();
@@ -144,44 +264,69 @@ function buildCards({ color, length = 0.5, fade = 0.5 }) {
     map,
     alphaMap: map,
     transparent: true,
-    alphaTest: 0.18,
+    alphaTest: 0.2,
     depthWrite: false,
     side: THREE.DoubleSide,
     roughness: 0.55,
     metalness: 0,
-    anisotropy: 0.85,
-    anisotropyRotation: Math.PI / 2,
-    sheen: 0.4,
-    sheenColor: new THREE.Color(color).offsetHSL(0, 0, 0.25)
+    sheen: 0.45,
+    sheenColor: new THREE.Color(color).offsetHSL(0, 0, 0.24)
   });
 
-  const rings = 7;
-  const perRing = 16;
-  const lengthScale = 0.25 + length * 0.75;
-  const sideTrim = 0.55 + (1 - fade) * 0.45;
+  const cardGeo = new THREE.PlaneGeometry(1, 1, 1, 3);
+  cardGeo.translate(0, -0.5, 0); // origin at the root, card hangs down -Y
+  const rings = 9;
+  const perRing = 60;
+  const lengthScale = 0.35 + length * 0.95;
+  const sideTrim = 0.55 + (1 - fade) * 0.5;
+  const normal = new THREE.Vector3();
+  const down = new THREE.Vector3();
+  const dirCard = new THREE.Vector3();
+  const yAxis = new THREE.Vector3();
+  const xAxis = new THREE.Vector3();
+  const root = new THREE.Vector3();
+  const m = new THREE.Matrix4();
 
+  const smooth = (u) => u * u * (3 - 2 * u);
   for (let ring = 0; ring < rings; ring += 1) {
-    const phi = (ring / (rings - 1)) * 1.15; // from crown outward
+    const ringT = (ring + 0.5) / rings;
+    // Keep the crown tidy: short cards on top, full length from mid-scalp on.
+    const crown = 0.4 + 0.6 * smooth(Math.min(1, ringT / 0.4));
     for (let i = 0; i < perRing; i += 1) {
-      const theta = (i / perRing) * Math.PI * 2;
-      // Skip the face opening: front-lower area below the hairline.
-      const front = Math.cos(theta);
-      const height = 1.0 - phi / 2.2;
-      if (front > 0.35 && phi > 0.75) continue;
+      const theta = (i / perRing) * Math.PI * 2 + (ring % 2 ? Math.PI / perRing : 0);
+      const phi = ringT * (hairlinePhi(theta, fade) - 0.05);
+      // Sit just above the cap so the cards add texture, not a halo.
+      const bulge = 1.014 + 0.072 * (1 - ringT) * (1 - ringT) + length * 0.02 * (1 - ringT);
+      const dx = Math.sin(phi) * Math.sin(theta);
+      const dy = Math.cos(phi);
+      const dz = Math.sin(phi) * Math.cos(theta);
 
-      const r = 1.0 + 0.03 * Math.sin(ring);
-      const x = Math.sin(phi) * Math.cos(theta) * r;
-      const y = Math.cos(phi) * r * 1.05;
-      const z = -Math.sin(phi) * Math.sin(theta) * r;
+      normal.set(dx / HAIR_R[0], dy / HAIR_R[1], dz / HAIR_R[2]).normalize();
+      down
+        .set(Math.cos(phi) * Math.sin(theta) * HAIR_R[0], -Math.sin(phi) * HAIR_R[1], Math.cos(phi) * Math.cos(theta) * HAIR_R[2])
+        .normalize();
+      root.set(dx * HAIR_R[0] * bulge, dy * HAIR_R[1] * bulge + HAIR_TOP_Y, dz * HAIR_R[2] * bulge);
 
-      const isSide = Math.abs(x) > 0.55;
-      const strand = 0.34 * lengthScale * (isSide ? sideTrim : 1) * (0.8 + (ring / rings) * 0.5);
-      const geo = new THREE.PlaneGeometry(0.13, strand, 1, 4);
-      const mesh = new THREE.Mesh(geo, mat);
-      mesh.position.set(x, y - strand * 0.35, z);
-      mesh.lookAt(0, y - strand * 0.2, 0);
-      mesh.rotateX(Math.PI / 2);
-      mesh.rotation.z = (Math.random() - 0.5) * 0.25;
+      const isSide = Math.abs(dx) > 0.55;
+      const len =
+        (0.36 + 0.14 * (1 - ringT)) *
+        crown *
+        lengthScale *
+        (isSide ? sideTrim : 1) *
+        (0.85 + Math.random() * 0.3);
+      const width = 0.17 + Math.random() * 0.07;
+
+      // Card hangs along the scalp tangent, hugging the cap.
+      dirCard.copy(down).addScaledVector(normal, 0.02).normalize();
+      yAxis.copy(dirCard).negate();
+      xAxis.crossVectors(yAxis, normal).normalize();
+      m.makeBasis(xAxis, yAxis, normal);
+
+      const mesh = new THREE.Mesh(cardGeo, mat);
+      mesh.quaternion.setFromRotationMatrix(m);
+      mesh.rotateZ((Math.random() - 0.5) * 0.35);
+      mesh.position.copy(root).addScaledVector(normal, 0.004);
+      mesh.scale.set(width, len, 1);
       mesh.castShadow = false;
       group.add(mesh);
     }
@@ -425,6 +570,7 @@ export async function createViewer({ canvas, scan, hairStyle = null, onStatus = 
         hairInfo = { loaded: false, error: style.file };
       }
     }
+    hairGroup.add(buildHairCap({ color, length, fade }));
     hairGroup.add(buildCards({ color, length, fade }));
     hairInfo = { loaded: false, builtin: Boolean(style?.builtin), name: style?.name };
     return hairInfo;

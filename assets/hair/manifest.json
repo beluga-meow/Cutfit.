@@ -5,7 +5,7 @@
   "styles": [
     {
       "id": "example-textured-crop",
-      "name": "Textured crop (built-in example cards)",
+      "name": "Textured crop (built-in example hair)",
       "file": null,
       "builtin": "cards",
       "license": "CC0 — generated procedurally in the viewer, no third-party asset",
