@@ -941,7 +941,14 @@ let viewerApi = null;
 let viewerLoading = false;
 
 async function openViewer() {
+  const shell = $("viewerShell");
+  const empty = $("viewerEmpty");
+  // The length/fade/lighting/colour/style controls only act on a live viewer,
+  // so they stay hidden until one exists (the camera chips live in the shell).
+  const controls = $("viewerControls");
   if (!flag("viewer3d")) {
+    if (shell) shell.hidden = true;
+    if (controls) controls.hidden = true;
     const off = $("viewerOff");
     if (off) off.hidden = false;
     return;
@@ -949,11 +956,6 @@ async function openViewer() {
   if (viewerApi || viewerLoading) return;
   const canvas = $("stcv");
   if (!canvas) return;
-  const shell = $("viewerShell");
-  const empty = $("viewerEmpty");
-  // The length/fade/lighting/colour/style controls only act on a live viewer,
-  // so they stay hidden until one exists (the camera chips live in the shell).
-  const controls = $("viewerControls");
   // No mesh yet: show the empty state instead of leaving the dark canvas in
   // place, which reads as a broken black rectangle.
   const showEmpty = (message) => {

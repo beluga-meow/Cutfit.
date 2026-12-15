@@ -1,15 +1,15 @@
 // Cutfit service worker — app shell caching + offline fallback.
 // It never caches API calls, fal.ai images or generated previews.
 
-const VERSION = "cutfit-v3.2.1";
+const VERSION = "cutfit-v3.2.2";
 const SHELL = [
   "./",
   "./index.html",
-  "./styles.css?v=3.2.1",
+  "./styles.css?v=3.2.2",
   "./offline.html",
   "./manifest.webmanifest",
   "./privacy.html",
-  "./js/app.js?v=3.2.1",
+  "./js/app.js?v=3.2.2",
   "./js/flags.js",
   "./js/i18n.js",
   "./js/store.js",
