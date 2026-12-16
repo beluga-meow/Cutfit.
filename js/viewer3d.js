@@ -49,14 +49,31 @@ function ovalAlphaTexture(landmarks, oval, box, T) {
   const cy = usePoly
     ? pts.reduce((s, p) => s + p.y * S, 0) / pts.length
     : ((box.top + box.bottom) / 2) * S;
-  // Clip to the original oval, then fill a smaller blurred oval inside it.
-  // Alpha is solid in the centre and reaches zero before the oval edge.
+  // The face-oval ring reaches into the hairline at the top and onto the ear
+  // edge at the sides, so pull those parts further in than the jaw: the patch
+  // then stays on skin and leaves out the photo background and ears.
+  const ys = pts.map((p) => p.y * S);
+  const topY = usePoly ? Math.min(...ys) : box.top * S;
+  const botY = usePoly ? Math.max(...ys) : box.bottom * S;
+  const smooth = (u) => u * u * (3 - 2 * u);
+  const clamp01 = (u) => Math.max(0, Math.min(1, u));
+  const inset = (p) => {
+    const px = p.x * S;
+    const py = p.y * S;
+    const t = clamp01((py - topY) / Math.max(1, botY - topY));
+    const sy = 0.74 + (0.84 - 0.74) * smooth(t);
+    const sx = 0.78 + (0.84 - 0.78) * smooth(clamp01((t - 0.5) / 0.5));
+    return [cx + (px - cx) * sx, cy + (py - cy) * sy];
+  };
+  // Clip to the tightened oval, then fill a blurred copy of it. Alpha is solid
+  // in the centre and fades to zero just past the tightened edge.
   const traceOval = (scale) => {
     ctx.beginPath();
     if (usePoly) {
       pts.forEach((p, i) => {
-        const x = cx + (p.x * S - cx) * scale;
-        const y = cy + (p.y * S - cy) * scale;
+        const [x0, y0] = inset(p);
+        const x = cx + (x0 - cx) * scale;
+        const y = cy + (y0 - cy) * scale;
         if (i) ctx.lineTo(x, y);
         else ctx.moveTo(x, y);
       });
@@ -65,18 +82,18 @@ function ovalAlphaTexture(landmarks, oval, box, T) {
       ctx.ellipse(
         cx,
         cy,
-        ((box.right - box.left) / 2) * S * 1.15 * scale,
-        ((box.bottom - box.top) / 2) * S * 1.12 * scale,
+        ((box.right - box.left) / 2) * S * 1.15 * 0.84 * scale,
+        ((box.bottom - box.top) / 2) * S * 1.12 * 0.8 * scale,
         0, 0, Math.PI * 2
       );
     }
   };
   ctx.save();
-  traceOval(1);
+  traceOval(1.06);
   ctx.clip();
   ctx.filter = "blur(10px)";
   ctx.fillStyle = "#fff";
-  traceOval(0.84);
+  traceOval(1);
   ctx.fill();
   ctx.restore();
   const tex = new T.CanvasTexture(c);
