@@ -176,12 +176,25 @@ export async function inpaint({ image, mask, prompt, seed = null, onProgress = (
   }
 
   onProgress(2);
-  const submit = await api("/api/try-on", {
-    method: "POST",
-    timeoutMs: 30000,
-    body: { imageDataUrl, maskDataUrl, prompt, seed },
-    signal
-  });
+  let submit;
+  try {
+    submit = await api("/api/try-on", {
+      method: "POST",
+      timeoutMs: 30000,
+      body: { imageDataUrl, maskDataUrl, prompt, seed },
+      signal
+    });
+  } catch (err) {
+    // A fal rejection can carry provider details (for example, account
+    // billing). Never show those; older Workers still send them as `error`.
+    if (err?.code === "fal") {
+      throw new ApiError("AI previews are not available right now. Please try again later.", {
+        status: err.status,
+        code: "fal"
+      });
+    }
+    throw err;
+  }
   if (typeof submit.creditsLeft === "number") setCachedCredits(submit.creditsLeft);
   const id = submit.request_id;
   if (!id) throw new ApiError("The AI service did not return a job id.", { code: "protocol" });

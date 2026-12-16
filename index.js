@@ -118,11 +118,16 @@ function errorMessage(data, status, fallback) {
   else if (d && typeof d === "object") text = d.message || "";
   text = String(text).slice(0, 300);
 
-  if (status === 401) return "fal.ai rejected the API key. Check the FAL_KEY secret in your Worker.";
-  if (status === 403) return "fal.ai refused the request" + (text ? `: ${text}` : ". Check your balance and API key.");
-  if (status === 422) return "fal.ai rejected the request" + (text ? `: ${text}` : ".");
+  // The provider's words go to the Worker log for the operator, never to the
+  // screen: fal errors carry billing and account details that mean nothing to
+  // the person waiting for a preview.
+  if (text) console.log(JSON.stringify({ kind: "fal_error", status, detail: text.slice(0, 160) }));
+
+  if (status === 401 || status === 403) return "AI previews are not available right now. Please try again later.";
+  if (status === 400 || status === 422) return "The AI could not use this photo. Try a different photo.";
   if (status === 429) return "The AI service is busy right now. Wait a moment and try again.";
-  return text || fallback;
+  if (status >= 500) return "The AI service is unavailable right now. Please try again in a moment.";
+  return fallback;
 }
 
 export function sanitizePrompt(value) {
@@ -412,7 +417,7 @@ async function falSubmit(env, model, payload) {
   if (!res.ok) {
     return { ok: false, status: res.status, error: errorMessage(data, res.status, "AI generation request failed.") };
   }
-  if (!data.request_id) return { ok: false, status: 502, error: "fal.ai did not return a request ID." };
+  if (!data.request_id) return { ok: false, status: 502, error: "The AI service did not start the preview. Please try again." };
   return { ok: true, request_id: data.request_id, queue_position: data.queue_position ?? null };
 }
 
