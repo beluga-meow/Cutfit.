@@ -497,6 +497,7 @@ export async function createViewer({ canvas, scan, hairStyle = null, onStatus = 
 
   // Head -------------------------------------------------------------------
   const skin = averageSkin(scan.canvas, scan.landmarks, oval);
+  const skinColor = new T.Color(skin);
   const skinMat = new T.MeshStandardMaterial({ color: skin, roughness: 0.78, metalness: 0.02 });
 
   const head = new T.Group();
@@ -570,6 +571,43 @@ export async function createViewer({ canvas, scan, hairStyle = null, onStatus = 
       depthWrite: false,
       side: T.FrontSide
     });
+    // Tone down the bright forehead highlight from the photo: pull bright
+    // texels in the forehead band (between the hairline and the brow line)
+    // toward the sampled skin tone. Only the face patch gets this, not the
+    // skull, and the rest of the face keeps its photo detail.
+    const foreheadTop = lm[10] ? 1 - lm[10].y : 0;
+    const foreheadBottom = lm[9] ? 1 - lm[9].y : 0;
+    const faceForehead =
+      foreheadTop > foreheadBottom + 0.02
+        ? new T.Vector2(foreheadBottom, foreheadTop)
+        : new T.Vector2(0.64, 0.8);
+    faceMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uFaceSkin = { value: skinColor };
+      shader.uniforms.uFaceForehead = { value: faceForehead };
+      shader.vertexShader = shader.vertexShader
+        .replace("#include <common>", "#include <common>\nvarying vec2 vFaceUv;")
+        .replace("#include <begin_vertex>", "#include <begin_vertex>\nvFaceUv = uv;");
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          "#include <common>",
+          "#include <common>\nvarying vec2 vFaceUv;\nuniform vec3 uFaceSkin;\nuniform vec2 uFaceForehead;"
+        )
+        .replace(
+          "#include <map_fragment>",
+          `#include <map_fragment>
+          {
+            float faceLum = dot(diffuseColor.rgb, vec3(0.2126, 0.7152, 0.0722));
+            float faceHot = smoothstep(0.26, 0.58, faceLum);
+            float faceBand = smoothstep(
+              uFaceForehead.x - 0.02,
+              uFaceForehead.x,
+              vFaceUv.y
+            );
+            diffuseColor.rgb = mix(diffuseColor.rgb, uFaceSkin * 0.96, 0.94 * faceHot * faceBand);
+          }`
+        );
+    };
+    faceMat.customProgramCacheKey = () => "cutfit-face-highlight";
 
     const face = new T.Mesh(faceGeo, faceMat);
     face.position.set(0, faceY, 0);
