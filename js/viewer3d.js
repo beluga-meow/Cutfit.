@@ -160,10 +160,11 @@ function averageSkin(canvas, landmarks, oval) {
   return (Math.round(r / n) << 16) | (Math.round(g / n) << 8) | Math.round(b / n);
 }
 
-// Copy the photo and pull bright texels in the forehead band (between the brow
-// line and the hairline) toward the sampled skin tone, so the photo highlight
-// under the fringe does not show as a pale band on the 3D face. The rest of
-// the photo keeps its detail. The maths runs in linear light, like the shader.
+// Copy the photo and pull bright texels on the forehead and upper nose bridge
+// (from the hairline down to between the eyes) toward the sampled skin tone,
+// so the photo highlight under the fringe does not show as a pale strip on the
+// 3D face. The lower edge fades out slowly, so there is no tone step. The rest
+// of the photo keeps its detail. The maths runs in linear light.
 function tameForeheadHighlight(canvas, landmarks, skin) {
   const out = document.createElement("canvas");
   out.width = canvas.width;
@@ -171,32 +172,33 @@ function tameForeheadHighlight(canvas, landmarks, skin) {
   const ctx = out.getContext("2d", { willReadFrequently: true });
   ctx.drawImage(canvas, 0, 0);
   const top = landmarks[10] ? 1 - landmarks[10].y : 0;
-  const bottom = landmarks[9] ? 1 - landmarks[9].y : 0;
-  const v0 = top > bottom + 0.02 ? bottom : 0.64;
+  const bridge = landmarks[168] || landmarks[9];
+  const bottom = bridge ? 1 - bridge.y : 0;
+  const v0 = top > bottom + 0.02 ? bottom : 0.61;
   const v1 = top > bottom + 0.02 ? top : 0.8;
   // Photo UV v is 1 - normalised photo y, so the band sits at the top.
   const y0 = Math.max(0, Math.floor((1 - v1) * out.height));
-  const y1 = Math.min(out.height, Math.ceil((1 - v0) * out.height));
+  const y1 = Math.min(out.height, Math.ceil((1 - (v0 - 0.06)) * out.height));
   if (y1 <= y0) return out;
   const img = ctx.getImageData(0, y0, out.width, y1 - y0);
   const d = img.data;
   const toLin = (u) => (u <= 0.04045 ? u / 12.92 : ((u + 0.055) / 1.055) ** 2.4);
   const toSrgb = (u) => (u <= 0.0031308 ? u * 12.92 : 1.055 * u ** (1 / 2.4) - 0.055);
-  const skinLin = [(skin >> 16) & 255, (skin >> 8) & 255, skin & 255].map((c) => toLin(c / 255) * 0.96);
+  const skinLin = [(skin >> 16) & 255, (skin >> 8) & 255, skin & 255].map((c) => toLin(c / 255) * 0.94);
   const smooth = (a, b, x) => {
     const u = Math.max(0, Math.min(1, (x - a) / (b - a)));
     return u * u * (3 - 2 * u);
   };
   for (let row = 0; row < y1 - y0; row += 1) {
     const v = 1 - (y0 + row + 0.5) / out.height;
-    const band = smooth(v0 - 0.02, v0, v);
+    const band = smooth(v0 - 0.06, v0, v);
     if (band <= 0) continue;
     for (let i = row * out.width * 4; i < (row + 1) * out.width * 4; i += 4) {
       const r = toLin(d[i] / 255);
       const g = toLin(d[i + 1] / 255);
       const b = toLin(d[i + 2] / 255);
       const hot = smooth(0.26, 0.58, 0.2126 * r + 0.7152 * g + 0.0722 * b);
-      const k = 0.94 * hot * band;
+      const k = 0.96 * hot * band;
       if (k <= 0) continue;
       d[i] = Math.round(toSrgb(r + (skinLin[0] - r) * k) * 255);
       d[i + 1] = Math.round(toSrgb(g + (skinLin[1] - g) * k) * 255);
@@ -388,11 +390,12 @@ function buildCards({ color, length = 0.5, fade = 0.5, rig }) {
 
   const smooth = (u) => u * u * (3 - 2 * u);
   for (let ring = 0; ring < rings; ring += 1) {
-    // Ring 0 is a small crown whorl that hides the bare cap pole; the rest
-    // step out to the hairline.
+    // Ring 0 roots right at the crown pole and fans out, so it covers the
+    // bare cap pole instead of leaving a dot in the whorl; the rest step out
+    // to the hairline.
     const isCrown = ring === 0;
-    const ringT = isCrown ? 0.035 : 0.085 + ((ring - 1) / (rings - 2)) * 0.895;
-    const count = isCrown ? 8 : perRing;
+    const ringT = isCrown ? 0 : 0.085 + ((ring - 1) / (rings - 2)) * 0.895;
+    const count = isCrown ? 12 : perRing;
     // Keep the crown tidy: short cards on top, full length from mid-scalp on.
     const crown = 0.4 + 0.6 * smooth(Math.min(1, (ringT - 0.085) / 0.35));
     for (let i = 0; i < count; i += 1) {
