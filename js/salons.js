@@ -184,8 +184,10 @@ export async function findSalons({ lat, lon, radius = 4000, signal } = {}) {
       continue;
     }
     lastStatus = res.status;
-    // Retry on the mirror for rate limits and server-side failures only.
-    if (res.ok || (res.status !== 429 && res.status < 500)) break;
+    // Try the next endpoint on any failed answer. The primary server has returned
+    // 406 while the mirror answered 200 with the same query, so a 4xx other than
+    // 429 must not stop the fallback.
+    if (res.ok) break;
   }
   clearTimeout(timer);
 
