@@ -5,11 +5,14 @@
 // tells people to call ahead. This module is deliberately DOM-free so it can be
 // unit tested in Node.
 
-// Primary endpoint plus a community mirror. Overpass is a free, shared service,
-// so we try the mirror once before giving up on a network or 5xx failure.
+// Public Overpass instances, tried in order until one returns usable JSON.
+// Overpass is a free, shared service: instances answer 406/429/5xx, and some
+// return an HTML error page with status 200, so a parse failure moves on too.
 const OVERPASS_ENDPOINTS = [
+  "https://overpass.openstreetmap.fr/api/interpreter",
   "https://overpass-api.de/api/interpreter",
-  "https://overpass.kumi.systems/api/interpreter"
+  "https://overpass.kumi.systems/api/interpreter",
+  "https://overpass.private.coffee/api/interpreter"
 ];
 const CACHE_KEY = "cf_salons_v1";
 const CACHE_TTL = 10 * 60 * 1000;
@@ -164,10 +167,12 @@ export async function findSalons({ lat, lon, radius = 4000, signal } = {}) {
   if (signal) signal.addEventListener("abort", () => controller.abort(), { once: true });
 
   const body = `data=${encodeURIComponent(buildOverpassQuery(lat, lon, radius))}`;
-  let res = null;
   let lastStatus = 0;
+  let reached = false;
+  let data = null;
 
   for (const endpoint of OVERPASS_ENDPOINTS) {
+    let res;
     try {
       res = await fetch(endpoint, {
         method: "POST",
@@ -180,31 +185,31 @@ export async function findSalons({ lat, lon, radius = 4000, signal } = {}) {
         clearTimeout(timer);
         throw error("The salon search timed out.", "timeout");
       }
-      res = null;
       continue;
     }
+    reached = true;
     lastStatus = res.status;
-    // Try the next endpoint on any failed answer. The primary server has returned
-    // 406 while the mirror answered 200 with the same query, so a 4xx other than
-    // 429 must not stop the fallback.
-    if (res.ok) break;
+    if (!res.ok) continue;
+    try {
+      const parsed = await res.json();
+      // An HTML or XML "Error : runtime error" page can come back with 200.
+      if (!parsed || !Array.isArray(parsed.elements)) continue;
+      data = parsed;
+      break;
+    } catch {
+      // Not JSON: try the next instance.
+    }
   }
   clearTimeout(timer);
 
-  if (!res) throw error("The salon search could not reach OpenStreetMap.", "network");
-  if (!res.ok) {
+  if (!reached) throw error("The salon search could not reach OpenStreetMap.", "network");
+  if (!data) {
     if (lastStatus === 429) throw error("OpenStreetMap is busy right now. Try again in a minute.", "busy");
-    throw error(`OpenStreetMap answered ${lastStatus}.`, "http");
-  }
-
-  let data;
-  try {
-    data = await res.json();
-  } catch {
+    if (lastStatus && lastStatus !== 200) throw error(`OpenStreetMap answered ${lastStatus}.`, "http");
     throw error("OpenStreetMap sent an unexpected answer.", "parse");
   }
 
-  const items = (data?.elements || []).map(normaliseElement).filter(Boolean);
+  const items = (data.elements || []).map(normaliseElement).filter(Boolean);
   writeCache(lat, lon, items.map(({ distance, ...rest }) => rest));
   return sortByDistance(items, { lat, lon });
 }
