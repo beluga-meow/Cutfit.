@@ -81,7 +81,9 @@ function track(name, props = {}) {
     lastEvent = performance.now();
     const body = JSON.stringify({ name: String(name).slice(0, 40), props, lang: getLang() });
     const url = `${store.apiBase()}/api/event`;
-    if (navigator.sendBeacon) navigator.sendBeacon(url, new Blob([body], { type: "application/json" }));
+    // text/plain keeps the beacon a simple CORS request: no preflight, so the
+    // console stays free of CORS errors. The Worker parses the body as JSON.
+    if (navigator.sendBeacon) navigator.sendBeacon(url, new Blob([body], { type: "text/plain;charset=UTF-8" }));
     else fetch(url, { method: "POST", body, keepalive: true, headers: { "Content-Type": "application/json" } }).catch(() => {});
   } catch {
     /* analytics must never break the app */
